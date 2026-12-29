@@ -407,4 +407,194 @@ describe("fetch resilience & organizer extraction generic patterns", () => {
     );
     assert.match(out.notes, /firstorg\.example.*secondorg\.example|secondorg\.example.*firstorg\.example/i);
   });
+
+  it("18. body mention of government/ministry/chief guest/policy does NOT make Government type", () => {
+    const html = `<html><head><title>Industrial Tech Expo 2027</title></head><body>
+      <p>Annual B2B trade exhibition supported by the Ministry of Commerce with a government policy pavilion. The Chief Guest Minister will inaugurate the show at the government venue. Book your stall and register as exhibitor.</p>
+      <footer><p>Organised by Nova Concepts Pvt. Ltd. | info@indtech-sample.example | +91 22 4000 1234</p></footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://indtech-sample.example", "https://indtech-sample.example", 200, html);
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Industrial Tech Expo 2027",
+        rawType: "Organizer",
+        eventType: "trade show",
+        score: 82,
+        organizerName: "Nova Concepts Pvt. Ltd.",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "Mumbai",
+        state: "Maharashtra",
+        country: "India",
+        address: "",
+        notes: "Private trade exhibition organizer; government policy panel included.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.match(out.type, /^Organizer/);
+    assert.notEqual(out.type, "Government (also organizes)");
+  });
+
+  it("19. trade exhibition organizer beats stray Association/council mention in body text", () => {
+    const html = `<html><head><title>Precision Manufacturing Show 2027</title></head><body>
+      <p>Trade exhibition organizer organizing multiple trade exhibitions and proprietary expos across India. In past editions members of an industry association attended our conference sessions. Book your stall and exhibitor registration open.</p>
+      <footer><p>Organised by Apex Exhibitions LLP | info@apex-sample.example | +91 11 4000 9876</p></footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://apex-sample.example", "https://apex-sample.example", 200, html);
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Precision Manufacturing Show 2027",
+        rawType: "Organizer",
+        eventType: "trade show",
+        score: 85,
+        organizerName: "Apex Exhibitions LLP",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "New Delhi",
+        state: "Delhi",
+        country: "India",
+        address: "",
+        notes: "Proprietary B2B trade exhibition organizer.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.match(out.type, /^Organizer/);
+    assert.notEqual(out.type, "Association (also organizes)");
+  });
+
+  it("20. prevents NAV_PREFIX_RE from clipping Event-prefixed brands and rejects clipped/short fragments", () => {
+    assert.equal(cleanLegalEntityName("Eventage Trade Fair & Events Pvt. Ltd"), "Eventage Trade Fair & Events Pvt. Ltd");
+    assert.equal(cleanLegalEntityName("Eventage"), "Eventage");
+    assert.equal(cleanLegalEntityName("age"), "");
+    assert.equal(cleanLegalEntityName("ab"), "");
+    assert.equal(cleanLegalEntityName("CMO"), "CMO");
+    assert.equal(cleanLegalEntityName("CII"), "CII");
+
+    const scrape = parseScrapeFromHtml(
+      "https://eventhorizon.example",
+      "https://eventhorizon.example",
+      200,
+      `<html><head><title>Eventhorizon</title></head><body><p>Annual B2B trade show and exhibition with exhibitor booths and visitor registration. Book your stall today for upcoming 2027 edition featuring 200+ leading manufacturers and buyers.</p><footer><p>info@eventhorizon.example</p></footer></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Eventhorizon",
+        rawType: "Organizer",
+        eventType: "trade show",
+        score: 80,
+        organizerName: "horizon",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "",
+        state: "",
+        country: "India",
+        address: "",
+        notes: "",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.notEqual(out.organizerName.toLowerCase(), "horizon");
+  });
+
+  it("21. rejects Book / Recommended By / Author / Conference & Exposition heading concatenations", () => {
+    assert.equal(cleanLegalEntityName("Conference & Exposition Book Recommended By Dr. A.B. Sharma CMO Council"), "");
+    assert.equal(cleanLegalEntityName("Book Recommended By Industry Leaders"), "");
+    assert.equal(cleanLegalEntityName("Author John Smith Global Events"), "");
+    assert.equal(cleanLegalEntityName("Past Partnered Events Advisory Council"), "");
+    assert.equal(cleanLegalEntityName("Videos Clients Feedback Summit"), "");
+  });
+
+  it("22. maps event organizing company specializing in trade exhibitions to Organizer/hybrid 60-84 even with corporate events", () => {
+    const html = `<html><head><title>Horizon Trade Fairs</title></head><body>
+      <p>We are an event organizing company specializing in trade exhibitions, B2B expos, corporate events, and product launches across multiple industry verticals in India. Exhibitor inquiries and upcoming 2027 calendar available.</p>
+      <footer><p>Horizon Trade Fairs Pvt. Ltd. | info@horizontrade-sample.example | +91 22 5000 1122</p></footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://horizontrade-sample.example", "https://horizontrade-sample.example", 200, html);
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Horizon Trade Fairs",
+        rawType: "Event agency",
+        eventType: "trade show",
+        score: 25,
+        organizerName: "Horizon Trade Fairs Pvt. Ltd.",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "Mumbai",
+        state: "Maharashtra",
+        country: "India",
+        address: "",
+        notes: "Event organizing company specializing in trade exhibitions alongside corporate events and product launches.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.match(out.type, /^Organizer/);
+    assert.ok(out.score >= 60 && out.score <= 84, `Expected 60-84, got ${out.score}`);
+  });
+
+  it("23. keeps client-service dominant agency (for clients / PCO / DMC / weddings) as Event agency <= 32", () => {
+    const html = `<html><head><title>Velvet Events Agency</title></head><body>
+      <p>Full-service event organizing company delivering corporate events, weddings, brand activations, and MICE services for clients and on behalf of clients nationwide. We act as your trusted PCO and DMC partner.</p>
+      <footer><p>Velvet Events | hello@velvet-sample.example</p></footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://velvet-sample.example", "https://velvet-sample.example", 200, html);
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Velvet Events Agency",
+        rawType: "Event agency",
+        eventType: "",
+        score: 28,
+        organizerName: "Velvet Events",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "Bengaluru",
+        state: "Karnataka",
+        country: "India",
+        address: "",
+        notes: "Event agency providing PCO, DMC, and weddings strictly for clients.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.type, "Event agency");
+    assert.ok(out.score <= 32, `Expected <=32, got ${out.score}`);
+  });
+
+  it("24. blanks mismatched HQ country/city/state when foreign legal suffix or country prefix disagrees without HQ address", () => {
+    const html = `<html><head><title>Euro Summit Series</title></head><body>
+      <p>International B2B conference organizer running executive summits globally. Delegate registration open for 2027.</p>
+      <footer><p>Germany Alpha Services GmbH | info@eurosummit-sample.example</p></footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://eurosummit-sample.example", "https://eurosummit-sample.example", 200, html);
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Euro Summit Series",
+        rawType: "Organizer",
+        eventType: "conference",
+        score: 78,
+        organizerName: "Germany Alpha Services GmbH",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "Mumbai",
+        state: "Maharashtra",
+        country: "India",
+        address: "",
+        notes: "Global conference organizer with regional email domains.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.country, "");
+    assert.equal(out.city, "");
+    assert.equal(out.state, "");
+  });
 });

@@ -841,7 +841,7 @@ const LEGAL_ENTITY_CLEAN_RE =
   /^[©®™\s]+|^copyright\s*(?:20\d{2}\s*[-–—]?\s*)?|\(c\)\s*|^\d{4}\s*[-–—|•:]?\s*|all rights?\s+reserved.*$|privacy\s+policy.*$|terms\s*(&|and)?\s*conditions.*$|powered by.*$|designed by.*$|developed by.*$|website by.*$/gi;
 
 const NAV_PREFIX_RE =
-  /^(?:home|about(?:\s+us)?|contact(?:\s+us)?|menu|login|register|sign\s+in|connect\s+with\s+us|us\s+connect\s+with\s+us|upcoming\s+(?:exhibitions?|events?|shows?)|life\s+at\s+\S+|news|events?|gallery|blog|exhibitor\s+list|visitor\s+registration|quick\s+links|useful\s+links|organized\s+by|organised\s+by|one\s+of\s+the\s+leading\s+exhibition\s+compan(?:y|ies)|leading\s+exhibition\s+compan(?:y|ies))\s*[-–—:|•]?\s*/i;
+  /^(?:home|about(?:\s+us)?|contact(?:\s+us)?|menu|login|register|sign\s+in|connect\s+with\s+us|us\s+connect\s+with\s+us|upcoming\s+(?:exhibitions?|events?|shows?)|life\s+at\s+\S+|news|events?|gallery|blog|exhibitor\s+list|visitor\s+registration|quick\s+links|useful\s+links|organized\s+by|organised\s+by|one\s+of\s+the\s+leading\s+exhibition\s+compan(?:y|ies)|leading\s+exhibition\s+compan(?:y|ies))(?:\s+|[-–—:|•]+)\s*/i;
 
 const NAV_FORBIDDEN_RE =
   /\b(?:home|about\s+us|contact\s+us|menu|login|register|exhibitor\s+list|connect\s+with\s+us)\b/i;
@@ -938,8 +938,20 @@ export function cleanLegalEntityName(raw: string): string {
     .trim();
 
   if (!cleaned || cleaned.length < 2 || cleaned.length > 90) return "";
-  // Reject clipped lowercase fragment starts (e.g. "raa Exhibition") or sentence fragments starting lowercase
-  if (/^[a-z]{2,}\s+/.test(cleaned)) return "";
+  // Reject names shorter than 4 chars unless uppercase acronym (2-3 chars)
+  if (cleaned.length < 4 && !/^[A-Z]{2,3}$/.test(cleaned)) return "";
+  // Reject single lowercase fragment words or clipped lowercase starts
+  if (/^[a-z]+$/.test(cleaned) || /^[a-z]{2,}\s+/.test(cleaned)) return "";
+  // Reject book/author/recommended/conference-heading concatenations
+  if (
+    /\b(?:recommended\s+by|book\s+recommended|conference\s*(?:&|and)\s*exposition\s+book|\bauthor\b|\bbook\b)\b/i.test(
+      cleaned
+    ) ||
+    (/\b(?:recommended|past|partnered|advisory|videos|clients|feedback)\b/i.test(cleaned) &&
+      /\b(?:by|council|events?|book|conference|exposition|show|expo|summit)\b/i.test(cleaned))
+  ) {
+    return "";
+  }
   if (NAV_FORBIDDEN_RE.test(cleaned)) return "";
   if (BUILDING_SOCIETY_RE.test(cleaned)) return "";
   // Reject sentence/bio fragments containing verbs or committee/chamber bio phrases
