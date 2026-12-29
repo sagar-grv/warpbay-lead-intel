@@ -10,7 +10,7 @@ import {
   PLACEHOLDER_PATTERNS,
 } from "./keywords";
 import type { CrawlDepth, ScrapeResult, UpcomingEventInfo } from "./types";
-import { isBlockedHostname, isPrivateOrReservedIp } from "./url-safety";
+import { assertSafePublicUrl, isBlockedHostname, isPrivateOrReservedIp } from "./url-safety";
 import { getRootDomain, safeHostname } from "./url-utils";
 
 const execFileAsync = promisify(execFile);
@@ -472,41 +472,56 @@ async function readStreamCapped(res: Response, maxBytes: number): Promise<string
   return result;
 }
 
+const MAX_REDIRECT_HOPS = 5;
+
 async function fetchWithTimeout(
   url: string,
   timeoutMs: number
 ): Promise<{ status: number; finalUrl: string; html: string }> {
-  const host = safeHostname(url);
-  if (isBlockedHostname(host)) {
-    throw new Error("Blocked private or local host");
-  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let currentUrl = url;
+
   try {
-    const res = await fetch(url, {
-      method: "GET",
-      redirect: "follow",
-      signal: controller.signal,
-      headers: {
-        "User-Agent": USER_AGENT,
-        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Cache-Control": "no-cache",
-      },
-    });
-    const finalUrl = res.url || url;
-    if (isBlockedHostname(safeHostname(finalUrl))) {
-      await res.body?.cancel().catch(() => {});
-      throw new Error("Redirected to blocked private or local host");
+    for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+      // Validate protocol, hostname, AND resolved DNS IPs on initial request & EVERY redirect hop
+      await assertSafePublicUrl(currentUrl);
+
+      const res = await fetch(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "User-Agent": USER_AGENT,
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "en-US,en;q=0.9",
+          "Cache-Control": "no-cache",
+        },
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location");
+        await res.body?.cancel().catch(() => {});
+        if (!location) {
+          return { status: res.status, finalUrl: currentUrl, html: "" };
+        }
+        if (hop === MAX_REDIRECT_HOPS) {
+          throw new Error("Too many redirects");
+        }
+        currentUrl = new URL(location, currentUrl).toString();
+        continue;
+      }
+
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.includes("text/html") && !contentType.includes("application/xhtml")) {
+        await res.body?.cancel().catch(() => {});
+        return { status: res.status, finalUrl: currentUrl, html: "" };
+      }
+      // Stream HTML and stop at 300 KB so huge pages never blow up RAM or latency
+      const html = await readStreamCapped(res, MAX_HTML_BYTES);
+      return { status: res.status, finalUrl: currentUrl, html };
     }
-    const contentType = res.headers.get("content-type") || "";
-    if (!contentType.includes("text/html") && !contentType.includes("application/xhtml")) {
-      await res.body?.cancel().catch(() => {});
-      return { status: res.status, finalUrl, html: "" };
-    }
-    // Stream HTML and stop at 300 KB so huge pages never blow up RAM or latency
-    const html = await readStreamCapped(res, MAX_HTML_BYTES);
-    return { status: res.status, finalUrl, html };
+    throw new Error("Too many redirects");
   } finally {
     clearTimeout(timer);
   }
@@ -840,6 +855,13 @@ export async function scrapeWebsite(
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       lastError = msg;
+      if (/^Blocked (private|non-HTTP)/i.test(msg)) {
+        return {
+          ...baseResult,
+          siteState: "blocked",
+          error: msg,
+        };
+      }
       if (msg.toLowerCase().includes("abort")) {
         baseResult.siteState = "timeout";
         timedOutOnFirst = true;

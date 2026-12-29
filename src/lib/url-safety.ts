@@ -72,6 +72,8 @@ export function isBlockedHostname(hostname: string): boolean {
   return false;
 }
 
+import { promises as dns } from "node:dns";
+
 const ALLOWED_SHEETS_HOSTS = new Set([
   "script.google.com",
   "script.googleusercontent.com",
@@ -85,4 +87,27 @@ export function isSafeWebhookUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+export async function assertSafePublicUrl(
+  rawUrl: string,
+  lookupFn: (host: string) => Promise<Array<{ address: string }>> = (h) =>
+    dns.lookup(h, { all: true })
+): Promise<URL> {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Blocked non-HTTP scheme");
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (isBlockedHostname(hostname)) {
+    throw new Error("Blocked private or local address");
+  }
+  const records = await lookupFn(hostname);
+  if (!records || records.length === 0) {
+    throw new Error("DNS not found (ENOTFOUND)");
+  }
+  if (records.some((r) => isPrivateOrReservedIp(r.address))) {
+    throw new Error("Blocked private or reserved IP");
+  }
+  return parsed;
 }
