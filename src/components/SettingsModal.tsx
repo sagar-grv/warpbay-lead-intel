@@ -130,11 +130,11 @@ export function SettingsModal({ open, onClose, config, onSave, envKeys }: Settin
               onChange={(e) => setDraft({ ...draft, provider: e.target.value as LLMProvider })}
               className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-2 text-sm text-ink outline-none focus:border-accent"
             >
-              <option value="auto">Auto (Groq → Gemini → NVIDIA → OpenRouter → Heuristic)</option>
-              <option value="groq">Groq Free Tier (Recommended)</option>
-              <option value="gemini">Google Gemini Free Tier</option>
-              <option value="nvidia">NVIDIA NIM Free Tier</option>
-              <option value="openrouter">OpenRouter Free Models</option>
+              <option value="auto">Auto (Round-robin Groq/Gemini → NVIDIA → OpenRouter → Heuristic)</option>
+              <option value="groq">Groq first (auto-fallback to other models/providers)</option>
+              <option value="gemini">Google Gemini first (auto-fallback to other models/providers)</option>
+              <option value="nvidia">NVIDIA NIM first (auto-fallback to other models/providers)</option>
+              <option value="openrouter">OpenRouter first (auto-fallback to other models/providers)</option>
               <option value="heuristic">Heuristic Only (Zero API Key / Fastest / $0)</option>
             </select>
           </div>

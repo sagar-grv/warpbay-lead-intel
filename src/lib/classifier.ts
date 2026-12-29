@@ -1,6 +1,13 @@
 import pLimit from "p-limit";
 import { z } from "zod";
 import { NEGATIVE_KEYWORD_CATEGORIES, POSITIVE_ORGANIZER_SIGNALS } from "./keywords";
+import {
+  buildFallbackPlan,
+  classifyFailureKind,
+  type ConcreteProvider,
+  type ModelTarget,
+  runWithModelFallback,
+} from "./llm-fallback";
 import type { AnalyzedRow, LLMConfig, NegativeSignalHit, ScrapeResult } from "./types";
 import { getRootDomain } from "./url-utils";
 
@@ -617,6 +624,24 @@ async function callOpenAICompatible(
   throw new Error(lastErr || "Rate limited");
 }
 
+async function invokeClassificationTarget(
+  target: ModelTarget,
+  prompt: string
+): Promise<z.infer<typeof LLMClassificationSchema>> {
+  if (target.provider === "gemini") {
+    return callGemini(prompt, target.apiKey, target.model);
+  }
+  const endpoint =
+    target.provider === "groq"
+      ? "https://api.groq.com/openai/v1/chat/completions"
+      : target.provider === "nvidia"
+      ? "https://integrate.api.nvidia.com/v1/chat/completions"
+      : "https://openrouter.ai/api/v1/chat/completions";
+  const extraHeaders =
+    target.provider === "openrouter" ? { "X-Title": "Warpbay Organizer Intel" } : undefined;
+  return callOpenAICompatible(endpoint, prompt, target.apiKey, target.model, extraHeaders);
+}
+
 export async function classifyWebsite(
   scrape: ScrapeResult,
   config: LLMConfig
@@ -629,19 +654,16 @@ export async function classifyWebsite(
 
   const geminiKey = config.geminiApiKey?.trim() || process.env.GEMINI_API_KEY?.trim() || "";
   const groqKey = config.groqApiKey?.trim() || process.env.GROQ_API_KEY?.trim() || "";
-  const nvidiaKey = config.nvidiaApiKey?.trim() || process.env.NVIDIA_API_KEY?.trim() || "";
-  const openrouterKey =
-    config.openrouterApiKey?.trim() || process.env.OPENROUTER_API_KEY?.trim() || "";
 
-  const geminiModel = config.geminiModel?.trim() || process.env.GEMINI_MODEL?.trim() || "gemini-flash-lite-latest";
-  const groqModel = config.groqModel?.trim() || process.env.GROQ_MODEL?.trim() || "openai/gpt-oss-20b";
-  const nvidiaModel = config.nvidiaModel?.trim() || process.env.NVIDIA_MODEL?.trim() || "meta/llama-3.1-8b-instruct";
-  const openrouterModel =
-    config.openrouterModel?.trim() ||
-    process.env.OPENROUTER_MODEL?.trim() ||
-    "meta-llama/llama-3.3-70b-instruct:free";
+  const preferredAutoOrder: ConcreteProvider[] | undefined =
+    config.provider === "auto"
+      ? groqKey && geminiKey && autoTurnCounter++ % 2 === 1
+        ? ["gemini", "groq", "nvidia", "openrouter"]
+        : ["groq", "gemini", "nvidia", "openrouter"]
+      : undefined;
 
-  const hasAnyKey = Boolean(geminiKey || groqKey || nvidiaKey || openrouterKey);
+  const fallbackPlan = buildFallbackPlan(config, process.env, preferredAutoOrder);
+  const hasAnyKey = fallbackPlan.length > 0;
 
   // Skip LLM only for confirmed for_sale / parked / placeholder pages, heuristic-only mode, or obvious non-organizers.
   // For BLOCKED / TIMEOUT / DEAD / 503 sites: run a lightweight AI Rescue check when a key is available so
@@ -700,62 +722,56 @@ Schema:
   "notes": string // Start with "AI rescue (site ${scrape.siteState}): ..." and keep <= 16 words
 }`;
 
-    const rescueOrder: Array<"gemini" | "groq"> =
-      config.provider === "groq" ? ["groq", "gemini"] : ["gemini", "groq"];
+    const rescueOrder: ConcreteProvider[] =
+      config.provider === "groq"
+        ? ["groq", "gemini", "nvidia", "openrouter"]
+        : config.provider === "nvidia"
+        ? ["nvidia", "gemini", "groq", "openrouter"]
+        : config.provider === "openrouter"
+        ? ["openrouter", "gemini", "groq", "nvidia"]
+        : ["gemini", "groq", "nvidia", "openrouter"];
+    const rescueTargets = buildFallbackPlan(config, process.env, rescueOrder);
 
-    const runRescue = async (order: Array<"gemini" | "groq">): Promise<AnalyzedRow> => {
-      for (const p of order) {
-        try {
-          let parsed: z.infer<typeof LLMClassificationSchema> | null = null;
-          let label = "";
-          if (p === "gemini" && geminiKey) {
-            parsed = await callGemini(rescuePrompt, geminiKey, geminiModel);
-            label = `gemini-rescue (${geminiModel})`;
-          } else if (p === "groq" && groqKey) {
-            parsed = await callOpenAICompatible(
-              "https://api.groq.com/openai/v1/chat/completions",
-              rescuePrompt,
-              groqKey,
-              groqModel
-            );
-            label = `groq-rescue (${groqModel})`;
-          }
-          if (parsed) {
-            const safeScore = Math.max(0, Math.min(78, Math.round(parsed.score)));
-            return {
-              ...heuristicBase,
-              id: baseId,
-              companyOrEventName: parsed.companyOrEventName?.trim() || heuristicBase.companyOrEventName,
-              type: parsed.type?.trim() || heuristicBase.type,
-              eventType: parsed.eventType?.trim() || "",
-              score: safeScore,
-              organizerName: sanitizeOrganizerName(parsed.organizerName || "", heuristicBase.organizerName),
-              city: heuristicBase.city || parsed.city?.trim() || "",
-              state: heuristicBase.state || parsed.state?.trim() || "",
-              country: heuristicBase.country || parsed.country?.trim() || "",
-              notes: parsed.notes?.trim() || `AI rescue (${scrape.siteState}); verify manually.`,
-              status: safeScore >= 50 ? "done" : heuristicBase.status,
-              quoteVerified: false,
-              providerUsed: label,
-              processedAt: now,
-            };
-          }
-        } catch {
-          // try next rescue provider
-        }
+    const runRescue = async (): Promise<AnalyzedRow> => {
+      try {
+        const res = await runWithModelFallback(rescueTargets, (target) =>
+          invokeClassificationTarget(target, rescuePrompt)
+        );
+        const parsed = res.value;
+        const safeScore = Math.max(0, Math.min(78, Math.round(parsed.score)));
+        return {
+          ...heuristicBase,
+          id: baseId,
+          companyOrEventName: parsed.companyOrEventName?.trim() || heuristicBase.companyOrEventName,
+          type: parsed.type?.trim() || heuristicBase.type,
+          eventType: parsed.eventType?.trim() || "",
+          score: safeScore,
+          organizerName: sanitizeOrganizerName(parsed.organizerName || "", heuristicBase.organizerName),
+          city: heuristicBase.city || parsed.city?.trim() || "",
+          state: heuristicBase.state || parsed.state?.trim() || "",
+          country: heuristicBase.country || parsed.country?.trim() || "",
+          notes: parsed.notes?.trim() || `AI rescue (${scrape.siteState}); verify manually.`,
+          status: safeScore >= 50 ? "done" : heuristicBase.status,
+          quoteVerified: false,
+          providerUsed: `${res.provider}-rescue (${res.model})`,
+          fallbackReason: res.fallbackFrom ? `fallback from ${res.fallbackFrom}` : undefined,
+          processedAt: now,
+        };
+      } catch {
+        return {
+          ...heuristicBase,
+          id: baseId,
+          providerUsed: "heuristic",
+          fallbackReason: scrape.siteState,
+          processedAt: now,
+        };
       }
-      return {
-        ...heuristicBase,
-        id: baseId,
-        providerUsed: "heuristic",
-        fallbackReason: scrape.siteState,
-        processedAt: now,
-      };
     };
 
+    const leadRescue = rescueTargets[0]?.provider;
     const primaryRescueGate =
-      rescueOrder[0] === "gemini" && geminiKey ? geminiGate : groqGate;
-    return primaryRescueGate(() => runRescue(rescueOrder));
+      leadRescue === "gemini" ? geminiGate : leadRescue === "groq" ? groqGate : otherGate;
+    return primaryRescueGate(runRescue);
   }
 
   // Fast-path: skip LLM on obvious low-confidence non-organizers
@@ -782,22 +798,10 @@ Schema:
 
   const prompt = buildLLMPrompt(scrape, signals);
 
-  const providerOrder: Array<"groq" | "gemini" | "nvidia" | "openrouter"> =
-    config.provider === "groq"
-      ? ["groq"]
-      : config.provider === "gemini"
-      ? ["gemini"]
-      : config.provider === "nvidia"
-      ? ["nvidia"]
-      : config.provider === "openrouter"
-      ? ["openrouter"]
-      : groqKey && geminiKey && autoTurnCounter++ % 2 === 1
-      ? ["gemini", "groq", "nvidia", "openrouter"]
-      : ["groq", "gemini", "nvidia", "openrouter"];
-
   function mergeLLMResult(
     parsed: z.infer<typeof LLMClassificationSchema>,
-    providerLabel: string
+    providerLabel: string,
+    fallbackFrom?: string
   ): AnalyzedRow {
     const cleanType = parsed.type?.trim() || heuristicBase.type;
     const cleanEventType = parsed.eventType?.trim() || heuristicBase.eventType;
@@ -829,96 +833,33 @@ Schema:
       quoteVerified,
       upcomingEvents: scrape.upcomingEvents,
       providerUsed: providerLabel,
+      fallbackReason: fallbackFrom ? `fallback from ${fallbackFrom}` : undefined,
       processedAt: now,
     };
   }
 
-  let lastFallbackReason = "";
   const runClassify = async (): Promise<AnalyzedRow> => {
-    for (const p of providerOrder) {
-      try {
-        if (p === "groq" && groqKey) {
-          // Rotate across active Groq free models if one hits rate limits (429)
-          const groqCandidates = Array.from(
-            new Set([groqModel, "openai/gpt-oss-120b", "qwen/qwen3.8-27b"])
-          );
-          for (const gm of groqCandidates) {
-            try {
-              const parsed = await callOpenAICompatible(
-                "https://api.groq.com/openai/v1/chat/completions",
-                prompt,
-                groqKey,
-                gm
-              );
-              return mergeLLMResult(parsed, `groq (${gm})`);
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              lastFallbackReason = msg.includes("429")
-                ? "429 rate limit"
-                : msg.includes("404")
-                ? "404 model"
-                : msg.slice(0, 40);
-              if (!msg.includes("429") && !msg.includes("404")) throw err;
-            }
-          }
-        }
-        if (p === "gemini" && geminiKey) {
-          const geminiCandidates = Array.from(
-            new Set([geminiModel, "gemini-3.1-flash-lite"])
-          );
-          for (const gm of geminiCandidates) {
-            try {
-              const parsed = await callGemini(prompt, geminiKey, gm);
-              return mergeLLMResult(parsed, `gemini (${gm})`);
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              lastFallbackReason = msg.includes("429")
-                ? "429 rate limit"
-                : msg.includes("404")
-                ? "404 model"
-                : msg.slice(0, 40);
-              if (!msg.includes("429") && !msg.includes("404")) throw err;
-            }
-          }
-        }
-        if (p === "nvidia" && nvidiaKey) {
-          const parsed = await callOpenAICompatible(
-            "https://integrate.api.nvidia.com/v1/chat/completions",
-            prompt,
-            nvidiaKey,
-            nvidiaModel
-          );
-          return mergeLLMResult(parsed, `nvidia (${nvidiaModel})`);
-        }
-        if (p === "openrouter" && openrouterKey) {
-          const parsed = await callOpenAICompatible(
-            "https://openrouter.ai/api/v1/chat/completions",
-            prompt,
-            openrouterKey,
-            openrouterModel,
-            { "X-Title": "Warpbay Organizer Intel" }
-          );
-          return mergeLLMResult(parsed, `openrouter (${openrouterModel})`);
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        lastFallbackReason = msg.slice(0, 40);
-      }
+    try {
+      const res = await runWithModelFallback(fallbackPlan, (target) =>
+        invokeClassificationTarget(target, prompt)
+      );
+      return mergeLLMResult(res.value, `${res.provider} (${res.model})`, res.fallbackFrom);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const reason = msg === "no key" ? "no key" : classifyFailureKind(msg);
+      return {
+        ...heuristicBase,
+        id: baseId,
+        upcomingEvents: scrape.upcomingEvents,
+        providerUsed: "heuristic",
+        fallbackReason: reason,
+        processedAt: now,
+      };
     }
-
-    // Graceful fallback to free heuristic classification with transparent fallbackReason
-    return {
-      ...heuristicBase,
-      id: baseId,
-      upcomingEvents: scrape.upcomingEvents,
-      providerUsed: "heuristic",
-      fallbackReason: lastFallbackReason || "no key",
-      processedAt: now,
-    };
   };
 
-  const lead = providerOrder[0];
-  if (lead === "gemini" && geminiKey) return geminiGate(runClassify);
-  if (lead === "groq" && groqKey) return groqGate(runClassify);
+  const lead = fallbackPlan[0]?.provider;
+  if (lead === "gemini") return geminiGate(runClassify);
+  if (lead === "groq") return groqGate(runClassify);
   return otherGate(runClassify);
 }

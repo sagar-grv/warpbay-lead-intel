@@ -47,6 +47,8 @@ export function DataChatDrawer({ open, onClose, rows, llmConfig }: DataChatDrawe
           llmConfig: {
             geminiApiKey: llmConfig.geminiApiKey,
             groqApiKey: llmConfig.groqApiKey,
+            nvidiaApiKey: llmConfig.nvidiaApiKey,
+            openrouterApiKey: llmConfig.openrouterApiKey,
           },
         }),
       });

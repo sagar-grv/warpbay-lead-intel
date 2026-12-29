@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { AnalyzedRow } from "@/lib/types";
+import { buildFallbackPlan, runWithModelFallback } from "@/lib/llm-fallback";
+import type { AnalyzedRow } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -12,6 +13,8 @@ const ChatSchema = z.object({
     .object({
       geminiApiKey: z.string().optional(),
       groqApiKey: z.string().optional(),
+      nvidiaApiKey: z.string().optional(),
+      openrouterApiKey: z.string().optional(),
     })
     .optional(),
 });
@@ -48,58 +51,63 @@ ${context}
 
 User Question: ${question}`;
 
-    const geminiKey =
-      llmConfig?.geminiApiKey?.trim() || process.env.GEMINI_API_KEY?.trim() || "";
-    const groqKey =
-      llmConfig?.groqApiKey?.trim() || process.env.GROQ_API_KEY?.trim() || "";
+    const targets = buildFallbackPlan(
+      {
+        geminiApiKey: llmConfig?.geminiApiKey,
+        groqApiKey: llmConfig?.groqApiKey,
+        nvidiaApiKey: llmConfig?.nvidiaApiKey,
+        openrouterApiKey: llmConfig?.openrouterApiKey,
+      },
+      process.env,
+      ["gemini", "groq", "nvidia", "openrouter"]
+    );
 
-    if (geminiKey) {
-      for (const model of ["gemini-flash-lite-latest", "gemini-3.1-flash-lite"]) {
-        try {
-          const res = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
-            {
-              method: "POST",
-              signal: AbortSignal.timeout(15000),
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                contents: [{ parts: [{ text: prompt }] }],
-                generationConfig: {
-                  temperature: 0.2,
-                  maxOutputTokens: 2048,
-                  thinkingConfig: { thinkingBudget: 0 },
-                },
-              }),
-            }
-          );
-          if (res.ok) {
-            const data = await res.json();
+    if (targets.length > 0) {
+      try {
+        const res = await runWithModelFallback(targets, async (target) => {
+          if (target.provider === "gemini") {
+            const resp = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(target.model)}:generateContent?key=${encodeURIComponent(target.apiKey)}`,
+              {
+                method: "POST",
+                signal: AbortSignal.timeout(15000),
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: prompt }] }],
+                  generationConfig: {
+                    temperature: 0.2,
+                    maxOutputTokens: 2048,
+                    thinkingConfig: { thinkingBudget: 0 },
+                  },
+                }),
+              }
+            );
+            if (!resp.ok) throw new Error(`Gemini HTTP ${resp.status}`);
+            const data = await resp.json();
             const parts = data?.candidates?.[0]?.content?.parts || [];
-            const answer = parts
-              .map((p: { text?: string }) => p.text || "")
-              .join("")
-              .trim();
-            if (answer && answer.length > 25) {
-              return NextResponse.json({ answer, providerUsed: `gemini (${model})` });
-            }
+            const answer = parts.map((p: { text?: string }) => p.text || "").join("").trim();
+            if (!answer || answer.length < 12) throw new Error("Empty Gemini answer");
+            return answer;
           }
-        } catch {
-          // try next model/provider
-        }
-      }
-    }
 
-    if (groqKey) {
-      for (const model of ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]) {
-        try {
-          const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          const endpoint =
+            target.provider === "groq"
+              ? "https://api.groq.com/openai/v1/chat/completions"
+              : target.provider === "nvidia"
+              ? "https://integrate.api.nvidia.com/v1/chat/completions"
+              : "https://openrouter.ai/api/v1/chat/completions";
+          const headers: Record<string, string> = {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${target.apiKey}`,
+          };
+          if (target.provider === "openrouter") headers["X-Title"] = "Warpbay Organizer Intel";
+
+          const resp = await fetch(endpoint, {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${groqKey}`,
-            },
+            signal: AbortSignal.timeout(15000),
+            headers,
             body: JSON.stringify({
-              model,
+              model: target.model,
               temperature: 0.2,
               max_tokens: 900,
               messages: [
@@ -108,16 +116,19 @@ User Question: ${question}`;
               ],
             }),
           });
-          if (res.ok) {
-            const data = await res.json();
-            const answer = data?.choices?.[0]?.message?.content?.trim();
-            if (answer) {
-              return NextResponse.json({ answer, providerUsed: `groq (${model})` });
-            }
-          }
-        } catch {
-          // fall through
-        }
+          if (!resp.ok) throw new Error(`LLM HTTP ${resp.status}`);
+          const data = await resp.json();
+          const answer = data?.choices?.[0]?.message?.content?.trim();
+          if (!answer) throw new Error("Empty LLM answer");
+          return answer;
+        });
+
+        return NextResponse.json({
+          answer: res.value,
+          providerUsed: `${res.provider} (${res.model})${res.fallbackFrom ? ` · fallback from ${res.fallbackFrom}` : ""}`,
+        });
+      } catch {
+        // fall through to zero-cost local keyword search
       }
     }
 
