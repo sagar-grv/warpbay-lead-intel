@@ -959,14 +959,18 @@ export function cleanLegalEntityName(raw: string): string {
   if (cleaned.length < 4 && !/^[A-Z]{2,3}$/.test(cleaned)) return "";
   // Reject single lowercase fragment words or clipped lowercase starts
   if (/^[a-z]+$/.test(cleaned) || /^[a-z]{2,}\s+/.test(cleaned)) return "";
-  // Reject testimonial / speaker / person-name + spaced hyphen + unrelated org (never reject compound words like "Sci-Tech")
-  if (
-    /^[A-Z][a-z]+(?:\s+[A-Z][a-z'-]+){1,2}\s+[-–—]\s+[A-Z][A-Za-z\s&]{3,}$/.test(cleaned) &&
-    !/\b(pvt|ltd|limited|llp|inc|llc|gmbh|plc|events?|exhibitions?|expo|trade\s+fair|media)\b/i.test(
-      cleaned.split(/\s+[-–—]\s+/)[1] || ""
-    )
-  ) {
-    return "";
+  // Reject testimonial / speaker / person-name (incl. Al-Last, McLast, O'Last) + spaced hyphen + unrelated org
+  const spacedHyphenParts = cleaned.split(/\s+[-–—]\s+/);
+  if (spacedHyphenParts.length === 2) {
+    const leftName = spacedHyphenParts[0].trim();
+    const rightOrg = spacedHyphenParts[1].trim();
+    const looksLikePersonName = /^[A-Z][a-z]+(?:\s+(?:Al-|El-|Mc|Mac|O'|D'|De\s+|Van\s+|Von\s+)?[A-Za-z][A-Za-z'-]+){1,2}$/.test(leftName);
+    const rightIsUnrelatedOrg =
+      /\b(association|hospital|university|institute|college|school|foundation|society|clinic|heart|medical\s+center|bank)\b/i.test(rightOrg) ||
+      !/\b(pvt|ltd|limited|llp|inc|llc|gmbh|plc|events?|exhibitions?|expo|trade\s+fair)\b/i.test(rightOrg);
+    if (looksLikePersonName && rightIsUnrelatedOrg) {
+      return "";
+    }
   }
   if (/\b(?:speaker|testimonial|chief\s+guest)\b/i.test(cleaned)) return "";
   // Reject region/country list + contact / sales office / representative office / distributor

@@ -484,4 +484,191 @@ describe("heuristic & organizer guard generic patterns", () => {
     assert.equal(out.organizerName, "GlobalFair India Pvt. Ltd");
     assert.match(out.notes, /GlobalFair GmbH/i);
   });
+
+  it("23. rejects inner-hyphen, Mc, and O' testimonial person names before spaced hyphen", () => {
+    assert.equal(cleanLegalEntityName("Zara Al-Rashid - Global Heart Association"), "");
+    assert.equal(cleanLegalEntityName("David McArthur - Regional Medical Institute"), "");
+    assert.equal(cleanLegalEntityName("Liam O'Connor - National University"), "");
+    assert.equal(cleanLegalEntityName("Bio-Pharma Exhibitions Pvt. Ltd."), "Bio-Pharma Exhibitions Pvt. Ltd.");
+  });
+
+  it("24. rejects bare acronym when only stray 'association' appears in body text", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://ind-expo.example",
+      "https://ind-expo.example",
+      200,
+      `<html><head><title>IndExpo Trade Fair 2027</title></head><body><p>Major industrial exhibition with 200+ booths. Members of an industry association attended our past conference sessions. Book your stall today.</p><footer><p>info@ind-expo.example</p></footer></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "IndExpo Trade Fair",
+        rawType: "Organizer",
+        eventType: "trade show",
+        score: 88,
+        organizerName: "ZXQ",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "Thane",
+        state: "Maharashtra",
+        country: "India",
+        address: "",
+        notes: "Trade show organizer with regional offices.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.notEqual(out.organizerName, "ZXQ");
+  });
+
+  it("25. finalizer maps Association/industry-body identity to Association (also organizes) even if LLM says Organizer", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://media-assoc.example",
+      "https://media-assoc.example",
+      200,
+      `<html><head><title>Sample Media Association</title></head><body><p>National trade association organizing pavilions and B2B delegations at international markets worldwide throughout 2027 for member studios and creators.</p><footer><p>secretary@media-assoc.example</p></footer></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Sample Media Association of India",
+        rawType: "Organizer (B2B conference)",
+        eventType: "conference",
+        score: 86,
+        organizerName: "Sample Media Association of India",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "Bengaluru",
+        state: "Karnataka",
+        country: "India",
+        address: "",
+        notes: "National trade association organizing pavilions and B2B delegations. Operates as an industry body.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.type, "Association (also organizes)");
+    assert.ok(out.score <= 84, `Expected <=84, got ${out.score}`);
+  });
+
+  it("26. rejects C/o travel partner as organizer and prefers society identity (never Government)", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://state-travel.example",
+      "https://state-travel.example",
+      200,
+      `<html><head><title>State International Travel Expo 2027</title></head><body><p>Hosted by State Tourism Society in collaboration with State Tourism Department. Exhibitor registration open for 2027 B2B travel trade show with hosted buyers.</p><footer><p>C/o. Horizon Travels Pvt Ltd., 2nd Floor, Main Road, Bengaluru 560001, India</p></footer></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "State International Travel Expo 2027",
+        rawType: "Government (also organizes)",
+        eventType: "trade show",
+        score: 84,
+        organizerName: "Horizon Travels Pvt Ltd",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "Bengaluru",
+        state: "Karnataka",
+        country: "India",
+        address: "C/o. Horizon Travels Pvt Ltd., 2nd Floor, Main Road, Bengaluru 560001, India",
+        notes: "Event organized in collaboration with State Tourism Department.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.type, "Association (also organizes)");
+    assert.doesNotMatch(out.organizerName, /Travels/i);
+  });
+
+  it("27. blanks venue address and city without explicit HQ note when address/notes indicate venue", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://photonics-sample.example",
+      "https://photonics-sample.example",
+      200,
+      `<html><head><title>Sample Photonics Fair 2027</title></head><body><p>Leading international B2B trade fair hosted at Metro Exhibition Centre in Bengaluru featuring laser technology and optics manufacturers from 30 countries worldwide.</p><footer><p>info@photonics-sample.example | +91 22 4255 4700</p></footer></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Sample Photonics Fair 2027",
+        rawType: "Organizer",
+        eventType: "trade show",
+        score: 90,
+        organizerName: "EuroFair GmbH",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "Bengaluru",
+        state: "",
+        country: "India",
+        address: "10th Mile, Tumkur Main Road, Bengaluru, 562123",
+        notes: "Event venue is Metro Exhibition Centre in Bengaluru.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.address, "");
+    assert.equal(out.city, "");
+    assert.equal(out.state, "");
+  });
+
+  it("28. flagship event evidence overrides stall fabrication/agency wording into Organizer hybrid 55-84", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://flagship-agency.example",
+      "https://flagship-agency.example",
+      200,
+      `<html><head><title>Apex Exhibitors Pvt. Ltd.</title></head><body><p>Full-service advertising, PR, stall fabrication, and event execution agency. We also own and run flagship events including AgriTrade Expo every year with 400+ exhibitors and B2B buyers.</p><footer><p>info@flagship-agency.example | +91 98228 42265 | Media House, Gangapur Road, Nashik 422013, India</p></footer></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Apex Exhibitors Pvt. Ltd.",
+        rawType: "Stall fabrication",
+        eventType: "agency",
+        score: 19,
+        organizerName: "Apex Exhibitors Pvt. Ltd.",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "Nashik",
+        state: "Maharashtra",
+        country: "India",
+        address: "Media House, Gangapur Road, Nashik 422013, India",
+        notes: "Agency provides stall fabrication and event execution. Lists flagship events like AgriTrade Expo.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.match(out.type, /^Organizer/);
+    assert.ok(out.score >= 55 && out.score <= 84, `Expected 55-84, got ${out.score}`);
+  });
+
+  it("29. Business Media entity running conferences/exhibitions caps at Media + Events <= 69", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://bizmedia-sample.example",
+      "https://bizmedia-sample.example",
+      200,
+      `<html><head><title>Horizon Worldwide Business Media Pvt Ltd</title></head><body><p>Professional B2B conference, summit, and exhibition organizer delivering business intelligence and executive networking events worldwide across core enterprise sectors.</p><footer><p>info@bizmedia-sample.example | +91 99535 31461 | D-1, Block A, New Delhi 110024</p></footer></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Horizon Worldwide Business Media Pvt Ltd",
+        rawType: "Organizer (trade show)",
+        eventType: "conferences",
+        score: 76,
+        organizerName: "Horizon Worldwide Business Media Pvt Ltd",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "New Delhi",
+        state: "Delhi",
+        country: "India",
+        address: "D-1, Block A, New Delhi 110024",
+        notes: "Professional B2B conference and exhibition organizer.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.type, "Media + Events");
+    assert.ok(out.score >= 55 && out.score <= 69, `Expected 55-69, got ${out.score}`);
+  });
 });

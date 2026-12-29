@@ -141,6 +141,18 @@ const REPRESENTATION_AGENCY_RE =
 const TRUST_SOCIAL_WELLNESS_RE =
   /\b(?:trust\/social\s+organization|social\s+organization|wellness\s+promotion|promoting\s+wellness|spiritual\s+organization|charitable\s+trust|charitable\s+organization|community\s+organization|sustainable\s+living)\b/i;
 
+const FLAGSHIP_EVENT_RE =
+  /\b(?:flagship\s+events?|our\s+flagship|proprietary\s+events?|own\s+events?|owns?\s+and\s+organi[sz]es?)\b/i;
+
+const BUSINESS_MEDIA_ENTITY_RE =
+  /\b(?:business\s+media|media\s+pvt|media\s+ltd|media\s+group|digital\s+media|publishing|media\s+ventures)\b/i;
+
+const TRAVEL_PARTNER_ENTITY_RE =
+  /\b(?:travels?|tours?|holidays?|\bdmc\b|destination\s+management|hospitality|travel\s+partner|hospitality\s+partner)\b/i;
+
+const ASSOC_IDENTITY_RE =
+  /\b(?:association|chamber|federation|society|council|network|trade\s+association|industry\s+association|industry\s+body|national\s+trade\s+association)\b/i;
+
 const ERROR_CONTACT_DROP_RE = /^(?:webmaster|postmaster|hostmaster|abuse|privacy|dpo|legal)@/i;
 
 function stripEventSectorLists(text: string): string {
@@ -1403,21 +1415,65 @@ export function finalizeClassifiedRow(
   }
   // Mobile app terms / privacy policy developer / website developer only -> mark unverified
   const isAppTermsOrg =
-    /\b(?:mobile\s+app\s+terms|app\s+developer|privacy\s+policy\s+developer|website\s+developer)\b/i.test(
+    /\b(?:mobile\s+app\s+terms|app\s+developer|application\s+was\s+(?:created|developed)\s+by|app\s+was\s+(?:created|developed)\s+by|privacy\s+policy\s+developer|website\s+developer)\b/i.test(
       draft.notes || ""
     );
-  // Reject clipped single lowercase words, bare unexpanded 2-4 char acronyms, or domain suffix clips
+  // C/o, Care of, Secretariat, Event Secretariat, Travel/Hospitality Partner entity filter
+  let partnerEntityDropped = false;
+  if (finalOrgName && !finalOrgName.includes(";")) {
+    const escapedOrgPrefix = finalOrgName.slice(0, 18).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const isExplicitlyOrgBy = new RegExp(`(?:organi[sz]ed\\s+by)\\s+${escapedOrgPrefix}`, "i").test(
+      `${scrape.explicitOrganizerText || ""} ${scrape.bodyText}`
+    );
+    const appearsAfterCo = new RegExp(
+      `\\b(?:c\\/o\\.?|care\\s+of|event\\s+secretariat|secretariat|travel\\s+partner|hospitality\\s+partner)\\s*[:\\-]?\\s*${escapedOrgPrefix}`,
+      "i"
+    ).test(`${draft.address} ${scrape.footerText} ${draft.notes}`);
+    const isTravelPartner = TRAVEL_PARTNER_ENTITY_RE.test(finalOrgName) && !isExplicitlyOrgBy;
+    if ((appearsAfterCo && !isExplicitlyOrgBy) || isTravelPartner) {
+      finalOrgName = "";
+      isBrandFallback = false;
+      partnerEntityDropped = true;
+    }
+  }
+  // If C/o/partner entity was dropped and site/notes reveal a Society/Association identity, extract it
+  if (partnerEntityDropped && !finalOrgName) {
+    const socMatch = `${draft.companyOrEventName} ${scrape.title} ${scrape.metaDescription} ${draft.notes} ${scrape.footerText} ${scrape.bodyText.slice(0, 1500)}`.match(
+      /\b([A-Z][A-Za-z&.'-]*(?:\s+[A-Z][A-Za-z&.'-]*){0,5}\s+(?:Tourism\s+Society|Society|Association|Chamber|Federation|Council))\b/
+    );
+    if (socMatch && socMatch[1]) {
+      const cleanedSoc = cleanLegalEntityName(socMatch[1]);
+      if (cleanedSoc && !TRAVEL_PARTNER_ENTITY_RE.test(cleanedSoc)) {
+        finalOrgName = cleanedSoc;
+        isBrandFallback = false;
+      }
+    }
+  }
+  // Reject clipped single lowercase words, bare unexpanded 2-4 char acronyms (strict expansion check!), or domain suffix clips
   const siteSlug = (siteRoot.split(".")[0] || "").replace(/[^a-z0-9]/g, "").toLowerCase();
   if (finalOrgName && !finalOrgName.includes(";")) {
     const compactOrg = finalOrgName.replace(/[^a-z0-9]/gi, "").toLowerCase();
     const isSingleLower = /^[a-z]+$/.test(finalOrgName);
     const isBareAcronym = /^[A-Z]{2,4}$/.test(finalOrgName);
-    const expansionCorpus = `${draft.companyOrEventName} ${scrape.title} ${draft.notes || ""} ${scrape.bodyText}`;
+    const strictExpansionCorpus = `${draft.companyOrEventName} ${scrape.title} ${draft.notes || ""} ${scrape.explicitOrganizerText || ""}`;
+    const hasConsecutiveInitials = (() => {
+      if (!isBareAcronym) return false;
+      const letters = finalOrgName.toLowerCase();
+      const words = strictExpansionCorpus.match(/\b[A-Z][A-Za-z&']+\b/g) || [];
+      for (let i = 0; i <= words.length - letters.length; i++) {
+        const init = words
+          .slice(i, i + letters.length)
+          .map((w) => w[0].toLowerCase())
+          .join("");
+        if (init === letters) return true;
+      }
+      return false;
+    })();
     const isExpandedAcronym =
       isBareAcronym &&
-      (new RegExp(`\\(\\s*${finalOrgName}\\s*\\)`).test(expansionCorpus) ||
-        new RegExp(`\\b${finalOrgName}\\b\\s*(?:[-–—:]|stands\\s+for)\\s*[A-Z]`).test(expansionCorpus) ||
-        /association|council|federation|chamber/i.test(expansionCorpus));
+      (new RegExp(`\\(\\s*${finalOrgName}\\s*\\)`).test(strictExpansionCorpus) ||
+        new RegExp(`\\b${finalOrgName}\\b\\s*(?:[-–—:]|stands\\s+for)\\s*[A-Z]`).test(strictExpansionCorpus) ||
+        hasConsecutiveInitials);
     const isShortNonAcronym = finalOrgName.length < 4 && !isBareAcronym;
     const isDomainSuffixClip =
       siteSlug.length >= 6 &&
@@ -1521,6 +1577,26 @@ export function finalizeClassifiedRow(
       hqVenueFixedNote = `HQ ${notedHqCity} (venue address excluded)`;
     }
   }
+  // Venue address detection WITHOUT an explicit HQ note:
+  // If notes mention event venue/exhibition/convention/trade/expo centre/ground/arena in same city as address,
+  // or address contains Mile / exhibition centre / venue complex cues without explicit HQ label -> blank address & city!
+  const hasExplicitHqAddrLabel = /\b(registered\s+office|head\s+office|corporate\s+office|headquarters|\bhq\b)\b/i.test(finalAddress);
+  const addressHasVenueCue =
+    /\b(?:\d+(?:st|nd|rd|th)\s+mile|exhibition\s+cent(?:er|re)|convention\s+cent(?:er|re)|trade\s+cent(?:er|re)|expo\s+cent(?:er|re)|venue\s+complex|event\s+ground|arena)\b/i.test(
+      finalAddress
+    );
+  const notesHasVenueInFinalCity =
+    Boolean(finalCity) &&
+    new RegExp(
+      `\\b(?:event\\s+venue|exhibition\\s+cent(?:er|re)|convention\\s+cent(?:er|re)|trade\\s+cent(?:er|re)|expo\\s+cent(?:er|re)|event\\s+ground|arena)\\b[^.;\\n]{0,40}\\b${finalCity.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`,
+      "i"
+    ).test(draft.notes || "");
+  if (finalAddress && !hasExplicitHqAddrLabel && (addressHasVenueCue || notesHasVenueInFinalCity)) {
+    finalAddress = "";
+    finalCity = "";
+    finalState = "";
+    if (!hqVenueFixedNote) hqVenueFixedNote = "Venue address excluded (HQ not verified)";
+  }
   if (!finalAddress && draft.address && !/\b(registered\s+office|head\s+office|corporate\s+office|headquarters|\bhq\b)\b/i.test(draft.address)) {
     // If address was rejected as mixed multi-country offices, clear unverified city too
     const cSet = new Set<string>();
@@ -1598,6 +1674,66 @@ export function finalizeClassifiedRow(
     finalOrgName,
     draft.notes
   );
+
+  // 5b. Association entity identity finalizer (overrides LLM Organizer labels; preserves distinct private Pvt Ltd/LLP/etc.)
+  const assocIdentityText = `${draft.companyOrEventName} ${finalOrgName} ${draft.notes || ""}`
+    .replace(/\b(?:supporting\s+association|association\s+partner|industry\s+partner)\b[^.;,\n]{0,40}/gi, " ");
+  const isDistinctPrivateEntity =
+    Boolean(finalOrgName) &&
+    /\b(pvt\.?\s*ltd\.?|private\s+limited|llp|inc\.?|llc|gmbh|exhibitions?\s+(?:pvt|ltd|llp))\b/i.test(finalOrgName) &&
+    !ASSOC_IDENTITY_RE.test(finalOrgName);
+  const hasExplicitMinistryOrg =
+    /\.(gov|nic)\.[a-z]{2}$/i.test(siteRoot) ||
+    /\b(?:ministry|department|government|govt\.?)\s+of\b/i.test(finalOrgName);
+  if (
+    canonicalType !== "B2C expo" &&
+    canonicalType !== "Dead / parked" &&
+    canonicalType !== "Blocked (verify)" &&
+    canonicalType !== "Server error (verify)" &&
+    !isDistinctPrivateEntity &&
+    !hasExplicitMinistryOrg &&
+    (ASSOC_IDENTITY_RE.test(`${draft.companyOrEventName} ${finalOrgName}`) ||
+      (/\b(?:national\s+trade\s+association|trade\s+association|industry\s+association|industry\s+body)\b/i.test(
+        assocIdentityText
+      )))
+  ) {
+    canonicalType = "Association (also organizes)";
+  }
+  // Society/association with government collaboration stays Association, never Government
+  if (
+    canonicalType === "Government (also organizes)" &&
+    !hasExplicitMinistryOrg &&
+    (partnerEntityDropped || /\b(?:society|association|chamber|federation|council|trust)\b/i.test(`${draft.companyOrEventName} ${finalOrgName} ${draft.notes || ""}`))
+  ) {
+    canonicalType = "Association (also organizes)";
+  }
+
+  // 5c. Business Media / Media Pvt / Media Group / Digital Media / Publishing / Media Ventures -> Media + Events (<=69)
+  const isBusinessMediaEntity =
+    BUSINESS_MEDIA_ENTITY_RE.test(`${draft.companyOrEventName} ${finalOrgName}`) &&
+    !ASSOC_IDENTITY_RE.test(`${draft.companyOrEventName} ${finalOrgName}`);
+  const hasExplicitPrimaryTradeShowOrg =
+    /\bprimary\s+business\s+is\s+(?:a\s+)?trade\s+show\s+organi[sz]er\b/i.test(draft.notes || "");
+  if (
+    isBusinessMediaEntity &&
+    !hasExplicitPrimaryTradeShowOrg &&
+    /\b(?:organizer|media\s*\+\s*events)/i.test(canonicalType)
+  ) {
+    canonicalType = "Media + Events";
+  }
+
+  // 5d. Flagship / proprietary / own event series overrides Stall fabrication / agency / contractor wording
+  const flagshipCorpus = `${scrape.title} ${scrape.metaDescription} ${scrape.bodyText} ${draft.notes || ""}`;
+  const hasFlagshipEvent =
+    FLAGSHIP_EVENT_RE.test(flagshipCorpus) &&
+    !/\bno\s+flagship\s+event|\bnot\s+own\s+event/i.test(draft.notes || "");
+  if (
+    hasFlagshipEvent &&
+    (canonicalType === "Stall fabrication" || canonicalType === "Event agency") &&
+    !SOFTWARE_PROVIDER_RE.test(`${draft.companyOrEventName} ${draft.notes || ""}`)
+  ) {
+    canonicalType = "Organizer (expo + conference)";
+  }
 
   // 6. If Government type chosen, never keep a private secretariat/agency company as Organizer Name
   let secretariatMoved = "";
@@ -1757,6 +1893,11 @@ export function finalizeClassifiedRow(
   if (canonicalType === "Media + Events") {
     finalScore = Math.max(55, Math.min(finalScore, 69));
   }
+  // Flagship event hybrid override lands in 55-84 depending on contact/HQ evidence
+  if (hasFlagshipEvent && /^Organizer/.test(canonicalType) && (signals.isStallFabInTitle || /stall|fabrication|advertising|\bpr\b|event\s+execution/i.test(draft.notes || ""))) {
+    const targetCap = completeCount >= 3 ? 84 : completeCount >= 2 ? 72 : 66;
+    finalScore = Math.max(55, Math.min(finalScore, targetCap));
+  }
 
   // Own-event hybrid agency (event agency with explicit own branded/flagship event series) lands strictly in 60-75
   const isOwnEventHybridAgency =
@@ -1794,6 +1935,7 @@ export function finalizeClassifiedRow(
   if (
     (/^(?:Organizer|Government|Association)/.test(canonicalType)) &&
     !isOwnEventHybridAgency &&
+    !hasFlagshipEvent &&
     NOTES_NON_ORG_CONTRADICTION_RE.test(draft.notes || "") &&
     !(canonicalType === "Association (also organizes)" && /\bglobal\s+body\b|\bprofessional\s+body\b|\bassociation\b/i.test(draft.notes || ""))
   ) {
