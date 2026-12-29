@@ -5,13 +5,13 @@ WarpBay screens batches of company and event website URLs to identify genuine B2
 
 ```mermaid
 flowchart LR
-  UI["React 19 Dashboard (IndexedDB + Pagination)"] -->|"Chunks: max 8 (Depth 1-2) / max 3 (Depth 3)"| API["POST /api/analyze-batch"]
-  API --> Guard["security.ts (Origin + IP Rate Limit + HMAC Quota + Reviewer Gate)"]
-  Guard --> Scraper["scraper.ts (assertSafePublicUrl + manual redirects + 300 KB cap)"]
+  UI["React 19 Dashboard (IndexedDB + Pagination)"] -->|"Chunks: max 8 (Depth 1-2) / max 3 (Depth 3)"| API["POST /api/analyze-batch (maxDuration 60s)"]
+  API --> Guard["security.ts (Origin + IP Rate Limit + HMAC Quota + Optional Passcode)"]
+  Guard --> Scraper["scraper.ts (assertSafePublicUrl + manual redirects + adaptive 350KB-1.5MB cap + DoH)"]
   Scraper -->|"Local only (403/503)"| CFFI["scripts/fetch_one.py (curl_cffi TLS)"]
-  Scraper --> Classify["classifier.ts (Signals + Prompt Isolation + Quote Verification)"]
+  Scraper --> Classify["classifier.ts (Signals + Prompt Isolation + Shared Finalizer)"]
   Classify --> Router["llm-fallback.ts (Round-Robin + Cooldowns)"]
-  Router --> Providers["Groq -> Gemini -> NVIDIA -> OpenRouter -> Heuristic ($0)"]
+  Router --> Providers["Groq -> Gemini -> NVIDIA -> OpenRouter -> Heuristic ($0, <=84)"]
   UI --> Chat["POST /api/chat (Bounded <=250 rows)"]
   UI --> Sheets["POST /api/sheets-push (Apps Script Secret + 302 Guard)"]
 ```
@@ -41,22 +41,22 @@ flowchart LR
 - **Deterministic fallback:** Zero-key Heuristic mode guarantees every URL still produces a ranked, explainable score.
 
 ### 4. Scraping & Extraction Pipeline (`src/lib/scraper.ts`)
-- Streams HTML up to a **300 KB cap** (`readStreamCapped`) before loading Cheerio.
-- Parses footer elements, copyright blocks, legal entities, and explicit `"Organised by"` / `"Presented by"` / `"Managed by"` blocks separately from body text (tracking co-organizers separately and never stripping acronym parentheses or legal suffixes like `Pvt. Ltd.`).
-- At Depth 2/3, prioritizes internal links in order: `contact` → `about` → `privacy` → `events` / `portfolio`, plus common fallback paths (`/contact`, `/contact-us`, `/about`, `/about-us`, `/privacy-policy`). Every subpage passes through the same `assertSafePublicUrl` and manual redirect checks.
-- Extracts `JSON-LD` (`Organization` HQ separate from `Event` venue/date) and `og:site_name` before stripping `<script>`, `<style>`, `<svg>`, and `<noscript>`.
-- Records contact provenance (`json-ld`, `footer`, `contact`, `about`, `privacy`, `homepage`), deobfuscates `name [at] domain [dot] com`, prefers corporate over free email domains, excludes Fax numbers, normalizes `+91 033` / `+91 080` trunk zeros, and collapses duplicate phone numbers.
-- Separates HQ location (`hqCity`, `hqState`, `hqCountry`, `hqAddress`) from event venue (`eventCity`, `eventState`, `eventCountry`, `venueName`), picks newer footer addresses over older ones, and never defaults country to India.
-- Distinguishes `ok`, `blocked` (`401`/`403`/`429`), `server_error` (`5xx`), `dead` (`404`/`410`/DNS), `parked`, `for_sale` (GoDaddy/Afternic/Sedo/etc.), `placeholder`, and `timeout`.
-- Preserves modern ICANN TLDs (`.international`, `.company`, `.network`, `.design`) while repairing HTML-glued mail suffixes (`gmail.comfor`).
+- Streams HTML with an **adaptive cap** (`350 KB` early stop once footer + body + contact signals arrive, up to **`1.5 MB`** for large SSR pages) via `readStreamCapped` before loading Cheerio.
+- Parses footer elements, copyright blocks, legal entities, and explicit `"Organised by"` / `"Presented by"` / `"Managed by"` / `"Hosted by"` blocks separately from body text; enforces uppercase ASCII start + stopword rejection so lowercase descriptive phrases are never captured as organizers; trims trailing honorifics (`Dr`, `Mr`, `Mrs`, `Ms`, `Shri`, `Smt`, `Hon`), dangling initials, and trailing location prose.
+- At Depth 2/3, prioritizes internal links in order: `contact` → `about` → `privacy` → `events` / `portfolio`, plus common fallback paths (`/contact`, `/contact-us`, `/about`, `/about-us`, `/privacy-policy`, `/terms`). Every subpage passes through the same `assertSafePublicUrl` and manual redirect checks.
+- **Resilience & hygiene:** Retries bare ↔ `www` and `https` ↔ `http` variants (`fetchWithVariantFallback`), strips contacts/organizer/address on Cloudflare/WAF/`403`/`520` challenge pages, validates strict RFC/alpha-TLD emails (rejects IP literals), excludes non-organizer sections (exhibitor/speaker/sponsor/member/MSME-DI lists), deprioritizes utility inboxes (`privacy@`, `careers@`, `webmaster@`, `itsupport@`), drops 3+ unowned third-party `.gov`/`.nic` directory emails and matching phones (even when 1 non-gov email exists), separates expired TLS errors (`Server error (verify)` `25`) from dead domains, and checks public DoH (`cloudflare-dns.com/dns-query`) before labeling a site `Dead / parked`.
+- Separates HQ location (`hqCity`, `hqState`, `hqCountry`, `hqAddress`) from event venue (`eventCity`, `eventState`, `eventCountry`, `venueName`), prefers local Indian subsidiary entities/HQ over global parent `PLC`/`GmbH` entities, and never defaults country to India.
 - `scripts/fetch_one.py` and `scripts/bulk_scrape.py` remain isolated Python helpers for local high-volume pre-filtering (`curl_cffi`); Vercel gracefully skips `fetch_one.py`.
 
-### 4b. Organizer Verification & Score Calibration (`src/lib/classifier.ts`)
-- Strict organizer hierarchy: explicit `"Organised by"`/`"Presented by"`/`"Managed by"` → footer legal entity → JSON-LD `Organization` → About/contact legal entity. Never falls back to the event name or domain slug.
-- `verifyClaimsAgainstScrape()` enforces zero-invention rules: contacts must literally appear in scraped HTML/`mailto:`/`tel:`/JSON-LD, and unverified LLM organizer/city/state/country/address claims are dropped or flagged.
-- AI Rescue is disabled when `siteState !== "ok"` so blocked/dead/parked/5xx sites never receive invented locations, contacts, or organizer types from domain names alone.
-- `capScoreByTypeAndNotes()` enforces the 6-tier rubric in code: `85–95` (verified own B2B organizer with registration proof), `70–84` (`Venue + Organizer` or missing legal organizer), `50–69` (`Media + Events`), `20–32` (agency/client-work), `10–19` (stall builder/venue-only/supplier), `0–9` (dead/parked/for-sale/`5xx`).
-- `buildLeadNotes()` emits concise, verified facts only (domain mismatch + organizer, co-organizer, HQ vs. event city, next date, registration proof, unverified organizer, or low-score reason).
+### 4b. Shared Finalizer, 20-Type Taxonomy & Score Calibration (`src/lib/classifier.ts`)
+- Both LLM (`mergeLLMResult`) and Heuristic (`classifyHeuristic`) paths pass through one shared **`finalizeClassifiedRow()`** step enforcing:
+  - Bare-domain / nav-polluted organizer rejection, honorific/initial stripping, and `state === country` clearing.
+  - Utility email & `.gov`/`.nic` directory re-check against the final resolved organizer name.
+  - **Parent HQ guard:** When organizer is a parent `PLC`/`GmbH`/`AG`/`NV`/`SA` and the event is India (via event location, domain, title, notes, or page text), foreign `city`/`state`/`country`/`address` are blanked with note `Parent company, HQ not verified` (even with foreign-only phones).
+  - **B2C precedence:** Case-insensitive B2C check across `title`, `ogSiteName`, `metaDescription`, `headingsText`, `eventType`, `notes`, and `bodyText` runs before Government/Association so government book fairs / lit fests / comic cons cap at **`55`**.
+  - **Council & Government initiative detection:** Maps `Export Promotion Council`, `council`, `federation`, `chamber`, `nodal agency`, `government initiative`, `state government initiative`, and `ministry initiative` (plus acronym expansions in page text/notes) to `Association (also organizes)` or `Government (also organizes)` capped at **`84`**, moving private secretariat companies to `notes`.
+  - **Unified evidence caps:** `95` requires all 4 (non-brand legal organizer + email + phone + HQ address); `90` requires ≥3/4; **Heuristic mode caps strictly at `84`**; brand-only with no legal entity and no HQ caps at **`82`**; `Venue + Organizer` (`72–84`) requires explicit venue ownership signals; `Media + Events` (`50–69`); agencies (`20–32`); stall builders/venue-only (`10–19`); dead/parked (`0–9`).
+- `verifyClaimsAgainstScrape()` enforces zero-invention rules: contacts must literally appear in scraped HTML/`mailto:`/`tel:`/JSON-LD, and unverified LLM claims are dropped or flagged. AI Rescue is disabled when `siteState !== "ok"`.
 
 ### 5. UI Responsiveness & Fault Tolerance
 - `useDeferredValue(search)` + `100`-row pagination keep `Lead directory` responsive at 10,000+ rows while bulk select/export still target the full filtered set.

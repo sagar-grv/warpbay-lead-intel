@@ -1350,6 +1350,7 @@ CRITICAL ACCURACY RULES:
    - 20-32: event agency, PCO, MICE agency, DMC, production/marketing/PR/digital/experiential agency (client work)
    - 10-19: stall fabrication, booth builder, venue-only, hotel, training provider, AV/registration supplier
    - 0-9: dead, parked, for sale, placeholder, closed, or unrelated company
+6. COUNCIL & GOVERNMENT CUE: If the organizer is a known export promotion council, trade/industry association, federation, chamber of commerce, nodal agency, or government initiative (even if abbreviated), classify type as "Association (also organizes)" or "Government (also organizes)" and explicitly state that role in notes.
 
 Return ONLY valid JSON:
 {
