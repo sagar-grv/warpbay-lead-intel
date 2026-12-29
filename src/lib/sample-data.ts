@@ -1,0 +1,17 @@
+export const SAMPLE_URLS = [
+  "https://www.cems-global.com",
+  "https://www.giftsworldexpo.com/",
+  "https://www.hblfshow.com/",
+  "http://www.ciitradefairs.in",
+  "https://www.futuremarketevents.com",
+  "https://www.exhibitionsindia.com",
+  "http://www.coldchainasia.com",
+  "https://3novex.com",
+  "https://www.colourpublications.in",
+  "https://360solutions.co.in",
+  "http://www.brainADZexhibits.com",
+  "https://4cornersevents.com",
+  "https://300bees.com",
+  "https://25hourshotels.com",
+  "https://4expos.com",
+].join("\n");

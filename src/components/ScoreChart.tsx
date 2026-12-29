@@ -1,0 +1,123 @@
+"use client";
+
+import { useMemo } from "react";
+import { BarChart3 } from "lucide-react";
+import { AnalyzedRow } from "@/lib/types";
+
+interface ScoreChartProps {
+  rows: AnalyzedRow[];
+  onFilterSelect?: (tier: "all" | "organizers" | "hybrid" | "agencies" | "dead") => void;
+}
+
+export function ScoreChart({ rows, onFilterSelect }: ScoreChartProps) {
+  const buckets = useMemo(() => {
+    const defs = [
+      {
+        label: "80–100",
+        sub: "Strong Org",
+        tier: "organizers" as const,
+        count: rows.filter((r) => r.score >= 80).length,
+        bar: "from-emerald-400 to-cyan-400",
+        text: "text-emerald-300",
+      },
+      {
+        label: "70–79",
+        sub: "Likely Org",
+        tier: "organizers" as const,
+        count: rows.filter((r) => r.score >= 70 && r.score < 80).length,
+        bar: "from-emerald-500/80 to-teal-400/80",
+        text: "text-emerald-300/90",
+      },
+      {
+        label: "50–69",
+        sub: "Hybrid / Review",
+        tier: "hybrid" as const,
+        count: rows.filter((r) => r.score >= 50 && r.score < 70).length,
+        bar: "from-amber-400 to-orange-400",
+        text: "text-amber-200",
+      },
+      {
+        label: "20–49",
+        sub: "Agency / Supp.",
+        tier: "agencies" as const,
+        count: rows.filter((r) => r.score >= 20 && r.score < 50).length,
+        bar: "from-slate-400 to-slate-500",
+        text: "text-slate-300",
+      },
+      {
+        label: "0–19",
+        sub: "Dead / Unrel.",
+        tier: "dead" as const,
+        count: rows.filter((r) => r.score < 20).length,
+        bar: "from-rose-400 to-rose-600",
+        text: "text-rose-300",
+      },
+    ];
+    const max = Math.max(1, ...defs.map((d) => d.count));
+    return defs.map((d) => ({
+      ...d,
+      pct: Math.round((d.count / Math.max(rows.length, 1)) * 100),
+      widthPct: d.count > 0 ? Math.max(6, Math.round((d.count / max) * 100)) : 0,
+    }));
+  }, [rows]);
+
+  if (rows.length === 0) return null;
+
+  const avgScore = Math.round(
+    rows.reduce((s, r) => s + r.score, 0) / Math.max(rows.length, 1)
+  );
+  const quoteVerifiedCount = rows.filter((r) => r.quoteVerified).length;
+
+  return (
+    <section className="glass-card animate-float-in rounded-2xl px-4 py-3.5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <BarChart3 className="h-3.5 w-3.5 text-sky-400" />
+          <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
+            Score Distribution
+          </h3>
+        </div>
+        <div className="flex items-center gap-3 font-mono text-[11px] text-ink-dim tabular-nums">
+          <span>
+            Avg <strong className="text-ink">{avgScore}</strong>
+          </span>
+          {quoteVerifiedCount > 0 && (
+            <span className="text-emerald-300">
+              {quoteVerifiedCount} quote-verified
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="grid gap-2 sm:grid-cols-5">
+        {buckets.map((b) => (
+          <button
+            key={b.label}
+            type="button"
+            onClick={() => onFilterSelect?.(b.tier)}
+            className="btn-tactile group rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2 text-left hover:border-white/20 hover:bg-white/[0.06]"
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="font-mono text-[11px] font-semibold text-ink tabular-nums">
+                {b.label}
+              </span>
+              <span className={`font-mono text-sm font-semibold tabular-nums ${b.text}`}>
+                {b.count}
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-black/40">
+              <div
+                className={`h-full rounded-full bg-gradient-to-r ${b.bar} transition-transform duration-300 origin-left`}
+                style={{ width: `${b.widthPct}%` }}
+              />
+            </div>
+            <div className="mt-1 flex items-center justify-between text-[10px] text-ink-dim">
+              <span>{b.sub}</span>
+              <span className="font-mono tabular-nums">{b.pct}%</span>
+            </div>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}

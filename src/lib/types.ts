@@ -1,0 +1,124 @@
+export type ClassificationStatus =
+  | "pending"
+  | "processing"
+  | "done"
+  | "blocked"
+  | "dead"
+  | "error";
+
+export type LLMProvider = "auto" | "gemini" | "groq" | "nvidia" | "openrouter" | "heuristic";
+
+export type LeadStatus = "" | "verified" | "contacted" | "review" | "ignore";
+export type CrawlDepth = 1 | 2 | 3;
+
+export interface LLMConfig {
+  provider: LLMProvider;
+  geminiApiKey?: string;
+  groqApiKey?: string;
+  nvidiaApiKey?: string;
+  openrouterApiKey?: string;
+  geminiModel?: string;
+  groqModel?: string;
+  nvidiaModel?: string;
+  openrouterModel?: string;
+  sheetsWebhookUrl?: string;
+}
+
+export interface NegativeSignalHit {
+  category: string;
+  keywords: string[];
+}
+
+export interface UpcomingEventInfo {
+  name: string;
+  startDate: string;
+  endDate: string;
+  location: string;
+  url: string;
+}
+
+export interface ScrapeResult {
+  inputUrl: string;
+  normalizedUrl: string;
+  finalUrl: string;
+  domain: string;
+  finalDomain: string;
+  httpStatus: number | null;
+  reachable: boolean;
+  siteState: "ok" | "blocked" | "dead" | "parked" | "for_sale" | "placeholder" | "timeout";
+  title: string;
+  ogSiteName: string;
+  metaDescription: string;
+  headingsText: string;
+  bodyText: string;
+  footerText: string;
+  jsonLdOrgName: string;
+  jsonLdAddress: string;
+  jsonLdCity: string;
+  jsonLdState: string;
+  jsonLdCountry: string;
+  upcomingEvents: UpcomingEventInfo[];
+  pagesCrawled: string[];
+  emails: string[];
+  footerEmails: string[];
+  phones: string[];
+  footerPhones: string[];
+  address: string;
+  city: string;
+  state: string;
+  country: string;
+  emailDomainMismatch: boolean;
+  mismatchedEmailDomains: string[];
+  genericEmailsOnly: boolean;
+  copyrightText: string;
+  redirected: boolean;
+  error?: string;
+}
+
+export interface AnalyzedRow {
+  id: string;
+  website: string;
+  companyOrEventName: string;
+  type: string;
+  eventType: string;
+  score: number;
+  organizerName: string;
+  emails: string[];
+  phones: string[];
+  address: string;
+  city: string;
+  state: string;
+  country: string;
+  notes: string;
+  status: ClassificationStatus;
+  siteState: ScrapeResult["siteState"];
+  httpStatus: number | null;
+  emailDomainMismatch: boolean;
+  mismatchedEmailDomains: string[];
+  positiveSignals: string[];
+  negativeSignals: NegativeSignalHit[];
+  pagesCrawled: string[];
+  providerUsed: string;
+  evidenceQuote?: string;
+  quoteVerified?: boolean;
+  upcomingEvents?: UpcomingEventInfo[];
+  fallbackReason?: string;
+  processedAt: string;
+  leadStatus?: LeadStatus;
+  error?: string;
+}
+
+export interface BatchJob {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  totalUrls: number;
+  duplicatesRemoved: number;
+  processedCount: number;
+  status: "idle" | "running" | "completed" | "paused";
+  provider: LLMProvider;
+  depth?: CrawlDepth;
+  urls: string[];
+  results: AnalyzedRow[];
+}
