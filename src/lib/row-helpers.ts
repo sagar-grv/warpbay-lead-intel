@@ -6,7 +6,12 @@ import { getDeduplicationKey } from "./url-utils";
  * Used identically by overview counters, directory filter, and Retry button.
  */
 export function isFailedOrBlockedRow(row: Pick<AnalyzedRow, "status" | "siteState">): boolean {
-  return row.status === "blocked" || row.status === "error" || row.siteState === "timeout";
+  return (
+    row.status === "blocked" ||
+    row.status === "error" ||
+    row.siteState === "timeout" ||
+    row.siteState === "server_error"
+  );
 }
 
 /**

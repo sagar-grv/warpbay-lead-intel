@@ -38,6 +38,24 @@ export interface UpcomingEventInfo {
   url: string;
 }
 
+export type ContactSource =
+  | "footer"
+  | "contact"
+  | "about"
+  | "privacy"
+  | "json-ld"
+  | "homepage";
+
+export interface AddressCandidate {
+  address: string;
+  city: string;
+  state: string;
+  country: string;
+  source: ContactSource;
+  year?: number;
+  isVenue?: boolean;
+}
+
 export interface ScrapeResult {
   inputUrl: string;
   normalizedUrl: string;
@@ -46,7 +64,7 @@ export interface ScrapeResult {
   finalDomain: string;
   httpStatus: number | null;
   reachable: boolean;
-  siteState: "ok" | "blocked" | "dead" | "parked" | "for_sale" | "placeholder" | "timeout";
+  siteState: "ok" | "blocked" | "dead" | "parked" | "for_sale" | "placeholder" | "timeout" | "server_error";
   title: string;
   ogSiteName: string;
   metaDescription: string;
@@ -73,6 +91,23 @@ export interface ScrapeResult {
   genericEmailsOnly: boolean;
   copyrightText: string;
   redirected: boolean;
+  emailSources?: Record<string, ContactSource>;
+  phoneSources?: Record<string, ContactSource>;
+  explicitOrganizerText?: string;
+  organizerCandidate?: string;
+  organizerEvidenceSource?: "explicit" | "footer_legal" | "email_domain" | "json_ld" | "about" | "";
+  coOrganizers?: string[];
+  aboutLegalName?: string;
+  hqCity?: string;
+  hqState?: string;
+  hqCountry?: string;
+  hqAddress?: string;
+  eventCity?: string;
+  eventState?: string;
+  eventCountry?: string;
+  venueName?: string;
+  faxNumbersExcluded?: string[];
+  addressCandidates?: AddressCandidate[];
   error?: string;
 }
 
@@ -106,6 +141,15 @@ export interface AnalyzedRow {
   fallbackReason?: string;
   processedAt: string;
   leadStatus?: LeadStatus;
+  hqCity?: string;
+  hqState?: string;
+  hqCountry?: string;
+  eventCity?: string;
+  eventState?: string;
+  eventCountry?: string;
+  venueName?: string;
+  organizerVerified?: boolean;
+  unverifiedClaims?: string[];
   error?: string;
 }
 

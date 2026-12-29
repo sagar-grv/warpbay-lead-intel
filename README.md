@@ -3,7 +3,7 @@
 > **B2B event organizer screening, enrichment, and ranking platform** built on a **\$0 stack** (`Next.js 15.5 App Router` · `React 19` · `TypeScript` · `Tailwind CSS` · `IndexedDB` · multi-provider free LLM router · `Vercel Hobby`).
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-warpbay--lead--intel.vercel.app-8b5cf6?style=for-the-badge&logo=vercel)](https://warpbay-lead-intel.vercel.app)
-[![Tests](https://img.shields.io/badge/Tests-36%2F36%20passing-10b981?style=for-the-badge&logo=node.js)](./tests)
+[![Tests](https://img.shields.io/badge/Tests-57%2F57%20passing-10b981?style=for-the-badge&logo=node.js)](./tests)
 [![Stack](https://img.shields.io/badge/Cost-%240%20Free%20Tier-0ea5e9?style=for-the-badge)](./ARCHITECTURE.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-slate?style=for-the-badge)](./LICENSE)
 
@@ -36,8 +36,8 @@ WarpBay takes bulk lists of company and event website URLs, scrapes them safely,
   - **OpenRouter:** `meta-llama/llama-3.3-70b-instruct:free` → `google/gemma-3-12b-it:free` → `qwen/qwen-2.5-72b-instruct:free`
   - **Heuristic Fallback (`\$0`, zero keys):** Deterministic placement-weighted signal scoring across 13 negative keyword categories.
 - Smart per-model and per-provider cooldowns (`404`/`410` → `10m`, `401`/`403` provider → `5m`, `429` → `30s`, transient `5xx`/timeout/bad JSON → `15s`) so broken models are skipped across large batches.
-- **AI Rescue:** Flags flagship organizers behind bot blocks/timeouts (`Organizer (verify)`, capped ≤ `78`) without fabricating emails, phones, or addresses.
-- **Verbatim Quote Verification:** Programmatically checks every LLM evidence quote against scraped page text and caps scores on non-organizer categories.
+- **Evidence-First Classification & No Hallucination:** Verifies LLM organizer, location, and contact claims against scraped page text; disables AI Rescue invention on blocked, dead, parked, for-sale, timeout, or 5xx sites; never defaults country to India; and never substitutes event names or domain slugs as Organizer Name.
+- **Calibrated 6-Tier Scoring Rubric:** Enforces strict caps in code (`85–95` verified own B2B organizer with registration proof, `70–84` incomplete / `Venue + Organizer`, `50–69` `Media + Events`, `20–32` agency/client-work, `10–19` stall builder / venue-only / supplier, `0–9` dead / parked / for-sale / `5xx`).
 
 ### 3. Production Security Hardening
 - **Hop-by-Hop SSRF & DNS-Rebinding Defense:** Manual redirect validation (`max 5 hops`) + DNS-resolved IP checks blocking loopback, RFC1918, link-local/cloud metadata (`169.254.169.254`), and IPv6-mapped private addresses across initial URLs, subpages, Level-3 links, and Python fallback (`scripts/fetch_one.py`).
@@ -82,7 +82,7 @@ See [**ARCHITECTURE.md**](./ARCHITECTURE.md) and [**SECURITY.md**](./SECURITY.md
 | **Backend / APIs** | Next.js Node.js Route Handlers (`/api/analyze-batch`, `/api/chat`, `/api/sheets-push`, `/api/test-llm`, `/api/health`, `/api/auth/*`), `zod`, `p-limit` |
 | **Scraping** | Native streaming `fetch` (300 KB cap) + `cheerio` · Optional local Python `curl_cffi` fallback |
 | **AI Routing** | Groq, Google Gemini, NVIDIA NIM, OpenRouter free tiers + Heuristic engine |
-| **Testing** | Zero-dependency Node built-in `node --test` + custom ESM TS loader (`36/36` passing) |
+| **Testing** | Zero-dependency Node built-in `node --test` + custom ESM TS loader (`57/57` passing) |
 | **Hosting & CI/CD** | Vercel Hobby (`\$0`) connected to GitHub `main` (auto-deploy on push) |
 
 ---
@@ -118,12 +118,12 @@ Open [http://localhost:3000](http://localhost:3000). Works out-of-the-box in **H
 Uses Node's built-in test runner with **zero extra test dependencies** (Node 22.15+ / 26+):
 
 ```bash
-npm test            # 36/36 unit & security regression tests
+npm test            # 57/57 unit, security & 20-case regression tests
 npx tsc --noEmit    # Strict TypeScript check
 npm run build       # Production Next.js build
 ```
 
-Test coverage includes URL normalization/deduplication, SSRF DNS/IPv6-mapped/scheme blocking, HMAC passcode cookies, quota tampering, sliding-window IP rate limiting, Origin CSRF checks, prompt-injection tag escaping, secret log redaction, CSV/TSV formula neutralization, email TLD preservation, phone/address sanitization, quote verification, score capping, pause/resume set-difference, and multi-provider LLM cooldown failover.
+Test coverage includes URL normalization/deduplication, SSRF DNS/IPv6-mapped/scheme blocking, HMAC passcode cookies, quota tampering, sliding-window IP rate limiting, Origin CSRF checks, prompt-injection tag escaping, secret log redaction, CSV/TSV formula neutralization, email TLD preservation/deobfuscation, Fax exclusion and phone normalization, HQ vs. event venue separation, organizer resolution hierarchy, 6-tier score capping, pause/resume set-difference, multi-provider LLM cooldown failover, and 20 offline mocked-HTML regression fixtures.
 
 ---
 

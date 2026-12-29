@@ -8,8 +8,15 @@ import {
   FREE_EMAIL_DOMAINS,
   PARKED_PATTERNS,
   PLACEHOLDER_PATTERNS,
+  VENUE_NAME_PATTERNS,
 } from "./keywords";
-import type { CrawlDepth, ScrapeResult, UpcomingEventInfo } from "./types";
+import type {
+  AddressCandidate,
+  ContactSource,
+  CrawlDepth,
+  ScrapeResult,
+  UpcomingEventInfo,
+} from "./types";
 import { assertSafePublicUrl, isBlockedHostname, isPrivateOrReservedIp } from "./url-safety";
 import { getRootDomain, safeHostname } from "./url-utils";
 
@@ -79,7 +86,7 @@ const NOISE_EMAIL_SUBSTRINGS = [
   "3x.",
 ];
 
-const EMAIL_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,12}/g;
+const EMAIL_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,14}/g;
 const PHONE_REGEX =
   /(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{2,5}\)?[\s.-]?)?\d{3,5}[\s.-]?\d{3,5}(?:[\s.-]?\d{2,4})?/g;
 
@@ -89,7 +96,6 @@ const COUNTRY_HINTS = [
   "United States",
   "UAE",
   "United Arab Emirates",
-  "Dubai",
   "Saudi Arabia",
   "UK",
   "United Kingdom",
@@ -111,39 +117,67 @@ const COUNTRY_HINTS = [
   "Bahrain",
   "Oman",
   "Kuwait",
+  "Netherlands",
 ];
 
-const INDIAN_STATES_CITIES: Array<{ pattern: RegExp; city?: string; state?: string; country: string }> = [
-  { pattern: /\b(new\s+delhi|delhi)\b/i, city: "New Delhi", state: "Delhi", country: "India" },
+const LOCATION_HINTS: Array<{ pattern: RegExp; city?: string; state?: string; country: string }> = [
+  { pattern: /\b(dwarka|okhla|kalkaji|east\s+of\s+kailash|chanakyapuri|jor\s+bagh|new\s+delhi|delhi)\b/i, city: "New Delhi", state: "Delhi", country: "India" },
   { pattern: /\b(navi\s+mumbai|vashi|cbd\s+belapur)\b/i, city: "Navi Mumbai", state: "Maharashtra", country: "India" },
-  { pattern: /\b(mumbai|andheri|bkc|prabhadevi|nariman\s+point|chembur|malad)\b/i, city: "Mumbai", state: "Maharashtra", country: "India" },
-  { pattern: /\b(bengaluru|bangalore|koramangala|indiranagar)\b/i, city: "Bengaluru", state: "Karnataka", country: "India" },
-  { pattern: /\b(hyderabad|hitex|madhapur|banjara\s+hills|abids)\b/i, city: "Hyderabad", state: "Telangana", country: "India" },
+  { pattern: /\b(santacruz|andheri|bkc|prabhadevi|nariman\s+point|chembur|malad|bandra|lower\s+parel|mumbai)\b/i, city: "Mumbai", state: "Maharashtra", country: "India" },
+  { pattern: /\b(bengaluru|bangalore|koramangala|indiranagar|tumkur\s+road)\b/i, city: "Bengaluru", state: "Karnataka", country: "India" },
+  { pattern: /\b(hyderabad|izzat\s+nagar|hitex|madhapur|banjara\s+hills|abids)\b/i, city: "Hyderabad", state: "Telangana", country: "India" },
   { pattern: /\b(chennai|madras)\b/i, city: "Chennai", state: "Tamil Nadu", country: "India" },
   { pattern: /\b(coimbatore)\b/i, city: "Coimbatore", state: "Tamil Nadu", country: "India" },
   { pattern: /\b(kolkata|calcutta)\b/i, city: "Kolkata", state: "West Bengal", country: "India" },
-  { pattern: /\b(ahmedabad|isanpur|sg\s+highway)\b/i, city: "Ahmedabad", state: "Gujarat", country: "India" },
+  { pattern: /\b(ahmedabad|isanpur|sg\s+highway|iskcon\s+cross)\b/i, city: "Ahmedabad", state: "Gujarat", country: "India" },
   { pattern: /\b(gandhinagar)\b/i, city: "Gandhinagar", state: "Gujarat", country: "India" },
   { pattern: /\b(pune|kasarwadi|hinjewadi)\b/i, city: "Pune", state: "Maharashtra", country: "India" },
-  { pattern: /\b(greater\s+noida|knowledge\s+park)\b/i, city: "Greater Noida", state: "UP", country: "India" },
-  { pattern: /\b(noida)\b/i, city: "Noida", state: "UP", country: "India" },
-  { pattern: /\b(gurugram|gurgaon|udyog\s+vihar|sohna\s+rd)\b/i, city: "Gurugram", state: "Haryana", country: "India" },
+  { pattern: /\b(greater\s+noida|knowledge\s+park|gautam\s+buddha\s+nagar)\b/i, city: "Greater Noida", state: "Uttar Pradesh", country: "India" },
+  { pattern: /\b(noida)\b/i, city: "Noida", state: "Uttar Pradesh", country: "India" },
+  { pattern: /\b(gurugram|gurgaon|udyog\s+vihar|sohna\s+rd|cyber\s+city|dlf\s+cyber)\b/i, city: "Gurugram", state: "Haryana", country: "India" },
   { pattern: /\b(faridabad)\b/i, city: "Faridabad", state: "Haryana", country: "India" },
   { pattern: /\b(jaipur)\b/i, city: "Jaipur", state: "Rajasthan", country: "India" },
   { pattern: /\b(thane|mira\s+road)\b/i, city: "Thane", state: "Maharashtra", country: "India" },
-  { pattern: /\b(bhopal)\b/i, city: "Bhopal", state: "MP", country: "India" },
-  { pattern: /\b(dubai)\b/i, city: "Dubai", state: "Dubai", country: "UAE" },
+  { pattern: /\b(bhopal)\b/i, city: "Bhopal", state: "Madhya Pradesh", country: "India" },
+  { pattern: /\b(dubai|business\s+bay|deira)\b/i, city: "Dubai", state: "Dubai", country: "UAE" },
   { pattern: /\b(abu\s+dhabi)\b/i, city: "Abu Dhabi", state: "Abu Dhabi", country: "UAE" },
+  { pattern: /\b(sharjah)\b/i, city: "Sharjah", state: "Sharjah", country: "UAE" },
   { pattern: /\b(riyadh)\b/i, city: "Riyadh", state: "Riyadh", country: "Saudi Arabia" },
   { pattern: /\b(jeddah)\b/i, city: "Jeddah", state: "Makkah", country: "Saudi Arabia" },
   { pattern: /\b(london)\b/i, city: "London", state: "England", country: "UK" },
-  { pattern: /\b(new\s+york)\b/i, city: "New York", state: "New York", country: "USA" },
+  { pattern: /\b(new\s+york|garden\s+city)\b/i, city: "New York", state: "New York", country: "USA" },
   { pattern: /\b(singapore)\b/i, city: "Singapore", state: "", country: "Singapore" },
   { pattern: /\b(bangkok)\b/i, city: "Bangkok", state: "", country: "Thailand" },
-  { pattern: /\b(kuala\s+lumpur|malaysia)\b/i, city: "", state: "", country: "Malaysia" },
+  { pattern: /\b(kuala\s+lumpur)\b/i, city: "Kuala Lumpur", state: "Kuala Lumpur", country: "Malaysia" },
+  { pattern: /\b(selangor|malaysia)\b/i, city: "", state: "", country: "Malaysia" },
   { pattern: /\b(jakarta)\b/i, city: "Jakarta", state: "Jakarta", country: "Indonesia" },
   { pattern: /\b(accra)\b/i, city: "Accra", state: "", country: "Ghana" },
   { pattern: /\b(hong\s+kong)\b/i, city: "Hong Kong", state: "", country: "Hong Kong" },
+  { pattern: /\b(amsterdam|netherlands)\b/i, city: "Amsterdam", state: "", country: "Netherlands" },
+];
+
+const PHONE_COUNTRY_CODES: Array<[RegExp, string]> = [
+  [/^\+971/, "UAE"],
+  [/^\+966/, "Saudi Arabia"],
+  [/^\+974/, "Qatar"],
+  [/^\+973/, "Bahrain"],
+  [/^\+968/, "Oman"],
+  [/^\+965/, "Kuwait"],
+  [/^\+91/, "India"],
+  [/^\+60/, "Malaysia"],
+  [/^\+65/, "Singapore"],
+  [/^\+62/, "Indonesia"],
+  [/^\+66/, "Thailand"],
+  [/^\+44/, "UK"],
+  [/^\+49/, "Germany"],
+  [/^\+31/, "Netherlands"],
+  [/^\+33/, "France"],
+  [/^\+39/, "Italy"],
+  [/^\+34/, "Spain"],
+  [/^\+852/, "Hong Kong"],
+  [/^\+233/, "Ghana"],
+  [/^\+61/, "Australia"],
+  [/^\+1[\s.-]?\d{3}/, "USA"],
 ];
 
 const KNOWN_TLDS = [
@@ -172,6 +206,7 @@ const KNOWN_TLDS = [
   "id",
   "sg",
   "my",
+  "nl",
   "group",
   "events",
   "agency",
@@ -186,7 +221,15 @@ const KNOWN_TLDS = [
 ];
 
 const GLUED_EMAIL_SUFFIX_RE =
-  /^(com|org|net|in|co|io|ai|uk|us|ae|sa|de|fr|sg|my|id|info|biz|me|online|global|events)(for|expo|contact|sales|info|call|tel|email|phone|whatsapp|website|here|today|now|click|register|book|visit|to|or|at|by|us|enquiries|inquiries)$/i;
+  /^(com|org|net|in|co|io|ai|uk|us|ae|sa|de|fr|sg|my|id|info|biz|me|online|global|events)(for|expo|contact|sales|info|call|tel|email|phone|whatsapp|website|here|today|now|click|register|book|visit|to|or|at|by|us|enquiries|inquiries|mr|ms|dr|mob|fax)$/i;
+
+export function deobfuscateEmails(text: string): string {
+  return text
+    .replace(/&#64;|&#x40;/gi, "@")
+    .replace(/&#46;|&#x2e;/gi, ".")
+    .replace(/([a-zA-Z0-9._%+-]+)\s*[\[(]\s*at\s*[\])]\s*([a-zA-Z0-9.-]+)\s*[\[(]\s*dot\s*[\])]\s*([a-zA-Z]{2,14})/gi, "$1@$2.$3")
+    .replace(/([a-zA-Z0-9._%+-]+)\s+AT\s+([a-zA-Z0-9.-]+)\s+DOT\s+([a-zA-Z]{2,14})/g, "$1@$2.$3");
+}
 
 export function cleanEmail(raw: string): string | null {
   let decoded = raw;
@@ -208,7 +251,6 @@ export function cleanEmail(raw: string): string | null {
   let [local, domain] = atParts;
   if (!local || !domain || !domain.includes(".") || domain.endsWith(".")) return null;
 
-  // Strip doubled/label-glued local parts (e.g. "informationinfo" -> "info", "inquirieshello" -> "hello")
   const labelPrefixes: Array<[RegExp, string]> = [
     [/^(?:general\s*)?inquiries(hello|info|contact|sales)$/, "$1"],
     [/^information(info|contact|hello)$/, "$1"],
@@ -226,8 +268,6 @@ export function cleanEmail(raw: string): string | null {
     }
   }
 
-  // Fix HTML-concatenated TLDs like "gmail.comfor" or "gmail.comexpo"
-  // without corrupting valid modern ICANN TLDs like .international, .company, .network, .design.
   const lastDot = domain.lastIndexOf(".");
   if (lastDot !== -1) {
     const tld = domain.slice(lastDot + 1);
@@ -259,13 +299,27 @@ function extractEmailsFromScope(
     if (cleaned) found.add(cleaned);
   });
 
-  const matches = rawText.match(EMAIL_REGEX) || [];
+  const deobf = deobfuscateEmails(rawText);
+  const matches = deobf.match(EMAIL_REGEX) || [];
   for (const m of matches) {
     const cleaned = cleanEmail(m);
     if (cleaned) found.add(cleaned);
   }
 
-  return Array.from(found).slice(0, 12);
+  return Array.from(found).slice(0, 14);
+}
+
+/**
+ * Normalizes a phone string to digits for deduplication, collapsing Indian trunk
+ * zero prefixes like "+91 033 2479 0019" and "+91 33 2479 0019" to the same key.
+ */
+export function normalizePhoneKey(raw: string): string {
+  let digits = raw.replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (/^910[1-9]\d{8,9}$/.test(digits)) {
+    digits = `91${digits.slice(3)}`;
+  }
+  return digits;
 }
 
 export function cleanPhone(raw: string): string | null {
@@ -281,76 +335,131 @@ export function cleanPhone(raw: string): string | null {
     .replace(/(\+\d{1,3})\s+\1\b/g, "$1")
     .replace(/\s+/g, " ")
     .replace(/^[,.\s-]+|[,.\s-]+$/g, "");
-  // Strip stray unbalanced closing parenthesis like "+91 11) 23353353"
   if (!trimmed.includes("(") && trimmed.includes(")")) {
     trimmed = trimmed.replace(/\)/g, "");
   }
-  // Reject values starting with a dash or containing letters
+  // Fix bad Indian trunk zero formatting like "+91 033 2479 0019" or "+91 (080) 2676 1598"
+  trimmed = trimmed.replace(/^\+91[\s.-]*\(?0([1-9]\d{1,3})\)?[\s.-]*/, "+91 $1 ");
+  trimmed = trimmed.replace(/\s+/g, " ").trim();
+
   if (!trimmed || /^[-–—]/.test(trimmed) || /[a-zA-Z]/.test(trimmed)) return null;
   const digits = trimmed.replace(/\D/g, "");
-  // Reasonable phone length (exclude short IDs/years/extensions/zip codes)
   if (digits.length < 10 || digits.length > 15) return null;
-  // Filter obvious date ranges, agenda times (e.g. "2026 0830-0930"), or repeated digits
   if (/^(\d)\1{7,}$/.test(digits)) return null;
   if (/^(19|20)\d{2}\s+\d{4}\s*[-–]\s*\d{4}$/.test(trimmed)) return null;
   if (/^(19|20)\d{2}(19|20)\d{2}/.test(digits)) return null;
   if (/^\d{4}\s*[-–]\s*\d{4}$/.test(trimmed)) return null;
   if (/^00\d{2}-/.test(trimmed)) return null;
-  // Reject unformatted 13-15 digit IDs / Unix ms timestamps / VAT/CR numbers
+  // Reject 6-digit Indian pincodes / short numbers
+  if (digits.length === 6) return null;
   if (!trimmed.startsWith("+") && !/[\s()-]/.test(trimmed) && digits.length >= 13) return null;
-  // Reject obvious Unix millisecond timestamps (16/17/18 + 11 digits)
   if (/^1[678]\d{11}$/.test(digits)) return null;
   return trimmed;
 }
 
-function extractPhonesFromScope(
+const FAX_LABEL_RE = /\b(?:telefax|fax|f\s*[:.]\s*)$/i;
+const PHONE_LABEL_RESET_RE = /\b(?:tel|telephone|phone|ph|mob|mobile|call|board|desk|direct|whatsapp|m\s*[:.])\b/i;
+
+export function extractPhonesWithFaxFilter(
   $: cheerio.CheerioAPI,
   scope: cheerio.Cheerio<any> | null,
   rawText: string
-): string[] {
-  const found = new Set<string>();
+): { phones: string[]; faxExcluded: string[] } {
+  const phones: string[] = [];
+  const faxExcluded: string[] = [];
   const seenDigits = new Set<string>();
-  const telLinks = scope ? scope.find('a[href^="tel:"]') : $('a[href^="tel:"]');
+  const faxDigits = new Set<string>();
 
-  telLinks.each((_, el) => {
-    const href = $(el).attr("href") || "";
-    const cleaned = cleanPhone(href);
-    if (cleaned) {
-      const digits = cleaned.replace(/\D/g, "");
-      if (!seenDigits.has(digits)) {
-        seenDigits.add(digits);
-        found.add(cleaned);
-      }
+  // First scan raw text with label awareness so Fax numbers are tagged BEFORE tel:/dedupe
+  const matcher = new RegExp(PHONE_REGEX.source, "g");
+  let m: RegExpExecArray | null;
+  while ((m = matcher.exec(rawText)) !== null) {
+    const raw = m[0];
+    if (!/[+\s()-]/.test(raw) && raw.replace(/\D/g, "").length < 10) continue;
+    if (/\d{1,2}\/\d{1,2}\/\d{2,4}/.test(raw)) continue;
+    if (/^\d{4}\s*-\s*\d{4}$/.test(raw.trim())) continue;
+
+    const cleaned = cleanPhone(raw);
+    if (!cleaned) continue;
+    const key = normalizePhoneKey(cleaned);
+
+    const before = rawText.slice(Math.max(0, m.index - 28), m.index);
+    const trimmedBefore = before.replace(/[\s:–—-]+$/, "");
+    const faxIdx = before.toLowerCase().lastIndexOf("fax");
+    const lastReset = Math.max(
+      before.toLowerCase().lastIndexOf("tel"),
+      before.toLowerCase().lastIndexOf("phone"),
+      before.toLowerCase().lastIndexOf("mob"),
+      before.toLowerCase().lastIndexOf("call"),
+      before.toLowerCase().lastIndexOf("whatsapp")
+    );
+    const isFax =
+      FAX_LABEL_RE.test(`${trimmedBefore}:`) ||
+      (faxIdx !== -1 && faxIdx > lastReset && !PHONE_LABEL_RESET_RE.test(before.slice(faxIdx + 3)));
+
+    if (isFax) {
+      faxDigits.add(key);
+      if (!faxExcluded.includes(cleaned)) faxExcluded.push(cleaned);
+      continue;
     }
-  });
 
-  // Only match likely phone strings with +, spaces, dashes, or parentheses
-  const matches = rawText.match(PHONE_REGEX) || [];
-  for (const m of matches) {
-    if (!/[+\s()-]/.test(m) && m.replace(/\D/g, "").length < 10) continue;
-    // Skip pure decimal or date strings
-    if (/\d{1,2}\/\d{1,2}\/\d{2,4}/.test(m)) continue;
-    if (/^\d{4}\s*-\s*\d{4}$/.test(m.trim())) continue;
-    const cleaned = cleanPhone(m);
-    if (cleaned) {
-      const digits = cleaned.replace(/\D/g, "");
-      if (digits.length >= 10 && !seenDigits.has(digits)) {
-        seenDigits.add(digits);
-        found.add(cleaned);
-      }
+    if (!seenDigits.has(key) && !faxDigits.has(key)) {
+      seenDigits.add(key);
+      phones.push(cleaned);
     }
   }
 
-  return Array.from(found).slice(0, 8);
+  // Also check explicit tel: links (skipping any previously marked fax)
+  const telLinks = scope ? scope.find('a[href^="tel:"]') : $('a[href^="tel:"]');
+  telLinks.each((_, el) => {
+    const href = $(el).attr("href") || "";
+    const cleaned = cleanPhone(href);
+    if (!cleaned) return;
+    const key = normalizePhoneKey(cleaned);
+    if (faxDigits.has(key)) return;
+    if (!seenDigits.has(key)) {
+      seenDigits.add(key);
+      phones.unshift(cleaned);
+    }
+  });
+
+  // Remove any phone that later turned out to be tagged as fax
+  const filteredPhones = phones.filter((p) => !faxDigits.has(normalizePhoneKey(p)));
+
+  return {
+    phones: filteredPhones.slice(0, 10),
+    faxExcluded: faxExcluded.slice(0, 6),
+  };
+}
+
+export function inferCountryFromPhone(phones: string[]): string {
+  for (const p of phones) {
+    const compact = p.replace(/\s+/g, "");
+    for (const [re, country] of PHONE_COUNTRY_CODES) {
+      if (re.test(compact)) return country;
+    }
+  }
+  return "";
+}
+
+export function isVenueOnlyAddress(raw: string): boolean {
+  if (!raw) return false;
+  const venueHit = VENUE_NAME_PATTERNS.some((re) => re.test(raw));
+  if (!venueHit) return false;
+  // Treat as HQ only if explicitly prefixed with HQ/Registered/Corporate/Head Office
+  if (/\b(registered\s+office|head\s+office|corporate\s+office|headquarters|hq)\b/i.test(raw)) {
+    return false;
+  }
+  return true;
 }
 
 export function sanitizeAddress(raw: string): string {
   const cleaned = raw
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
+    .replace(/^[,:;\s-]+|[,:;\s-]+$/g, "")
     .trim();
   if (!cleaned || cleaned.length < 10) return "";
-  // Reject JS, HTML, nav menus, cookie banners, forms, or CTA boilerplate
   if (
     /[{}();=<>\[\]↗→•]{1,}|function\s*\(|var\s+\w+\s*=|return\s+(false|true)|emailfld|indexof|document\.|window\.|cookies|captcha|all rights reserved|subscribe|privacy policy|phone number \(optional\)|book a live walkthrough|online registration & abstract|get directions|schedule pick a time|quick links|opening hours|contact person|exhibitor feedback|photo gallery|video gallery|copyright\s*©/i.test(
       cleaned
@@ -358,16 +467,15 @@ export function sanitizeAddress(raw: string): string {
   ) {
     return "";
   }
-  // Require at least one real street/postal indicator so random prose isn't saved as Address
   const hasAddressSignal =
-    /\b(\d{5,6}|floor|road|rd\.?|street|st\.?|marg|sector|plot|tower|plaza|complex|house|building|suite|avenue|ave\.?|nagar|phase|block|bhawan|bldg|lane|highway|hwy|park)\b/i.test(
+    /\b(\d{5,6}|floor|road|rd\.?|street|st\.?|marg|sector|plot|tower|plaza|complex|house|building|suite|avenue|ave\.?|nagar|phase|block|bhawan|bldg|lane|highway|hwy|park|estate|layout|enclave)\b/i.test(
       cleaned
     );
   if (!hasAddressSignal) return "";
-  return cleaned.slice(0, 140);
+  return cleaned.slice(0, 160);
 }
 
-function extractLocationHints(text: string): {
+export function extractLocationHints(text: string): {
   city: string;
   state: string;
   country: string;
@@ -378,7 +486,7 @@ function extractLocationHints(text: string): {
   let country = "";
   let address = "";
 
-  for (const hint of INDIAN_STATES_CITIES) {
+  for (const hint of LOCATION_HINTS) {
     if (hint.pattern.test(text)) {
       if (!city && hint.city) city = hint.city;
       if (!state && hint.state) state = hint.state;
@@ -397,15 +505,116 @@ function extractLocationHints(text: string): {
     }
   }
 
-  // Try to capture a short clean address snippet near an address/office keyword
   const addressMatch = text.match(
-    /(?:address|office|headquarters|venue|registered office)[:\s-]*([^\n]{12,140})/i
+    /(?:registered\s+office|head\s+office|corporate\s+office|office\s+address|address|office|headquarters)[:\s-]*([^\n|]{12,160})/i
   );
   if (addressMatch && addressMatch[1]) {
     address = sanitizeAddress(addressMatch[1]);
   }
 
   return { city, state, country, address };
+}
+
+function extractYearFromText(text: string): number | undefined {
+  const matches = text.match(/\b(199\d|20[0-3]\d)\b/g);
+  if (!matches || matches.length === 0) return undefined;
+  return Math.max(...matches.map(Number));
+}
+
+export function extractAddressCandidates(
+  text: string,
+  source: ContactSource,
+  fallbackYear?: number
+): AddressCandidate[] {
+  const candidates: AddressCandidate[] = [];
+  const labelRe =
+    /(?:registered\s+office|head\s+office|corporate\s+office|secretariat|office\s+address|address|office|headquarters|venue|location)[:\s-]+([^\n|•]{12,170})/gi;
+  let m: RegExpExecArray | null;
+  while ((m = labelRe.exec(text)) !== null) {
+    const label = m[0].slice(0, m[0].indexOf(m[1]));
+    const rawAddr = sanitizeAddress(m[1]);
+    if (!rawAddr) continue;
+    const loc = extractLocationHints(rawAddr);
+    const isVenue = /venue|location/i.test(label) || isVenueOnlyAddress(rawAddr);
+    const year = extractYearFromText(m[0]) ?? fallbackYear;
+    candidates.push({
+      address: rawAddr,
+      city: loc.city,
+      state: loc.state,
+      country: loc.country,
+      source,
+      year,
+      isVenue,
+    });
+  }
+  return candidates;
+}
+
+const LEGAL_ENTITY_CLEAN_RE =
+  /^[©®™\s]+|^copyright\s*|^\(c\)\s*|^\d{4}\s*[-–—|•:]?\s*|all rights?\s+reserved.*$|privacy\s+policy.*$|terms\s*(&|and)?\s*conditions.*$|powered by.*$|designed by.*$|developed by.*$|website by.*$/gi;
+
+export function cleanLegalEntityName(raw: string): string {
+  const cleaned = raw
+    .replace(LEGAL_ENTITY_CLEAN_RE, "")
+    .replace(/^(?:co-?|jointly\s+)?(?:organi[sz]ed|managed|presented|hosted)\s+by\s*[:\-–—]?\s*/i, "")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s.,|•–—:-]+/g, "")
+    .replace(/[\s,|•–—:-]+$/g, "")
+    .replace(/(?<!\b(?:Pvt|Ltd|Inc|Co|Corp|No))\.+$/i, "")
+    .trim();
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 100) return "";
+  if (/^(gmail|yahoo|outlook|hotmail|home|welcome|index|official website|your website)$/i.test(cleaned)) {
+    return "";
+  }
+  if (/[{};=<>]|function\s*\(|indexof|charat|return\s+|trademark|\w+\s*\([^)]*[;'"=]/i.test(cleaned)) return "";
+  return cleaned;
+}
+
+export function extractOrganizerBlocks(text: string): {
+  explicitOrganizer: string;
+  explicitRaw: string;
+  coOrganizers: string[];
+  legalEntities: string[];
+} {
+  let explicitOrganizer = "";
+  let explicitRaw = "";
+  const coOrganizers: string[] = [];
+  const legalEntities: string[] = [];
+
+  const orgPatterns = [
+    /(?<!\bco-|\bco\s|\bjointly\s+)(?:organi[sz]ed\s+by|managed\s+by|presented\s+by|hosted\s+by|brought\s+to\s+you\s+by|a\s+flagship\s+(?:event|expo|show)\s+of)\s*[:\-–—]?\s*([A-Z][A-Za-z0-9&.,'’\s()\/-]{2,95}?)(?=\s*(?:\||•|,\s*(?:in\s+association|supported|powered|all\s+rights|©|address|tel|phone|email|fax|at\s+)|$|\n)|(?<!\b(?:Pvt|Ltd|Inc|Co|Corp|No|St|Dr|Mr|Ms))\.(?=\s|$))/i,
+  ];
+  for (const re of orgPatterns) {
+    const match = text.match(re);
+    if (match && match[1]) {
+      explicitRaw = match[0].trim().slice(0, 140);
+      explicitOrganizer = cleanLegalEntityName(match[1]);
+      if (explicitOrganizer) break;
+    }
+  }
+
+  const coMatch = text.match(
+    /(?:co-?organi[sz]ed\s+by|jointly\s+organi[sz]ed\s+by|in\s+association\s+with)\s*[:\-–—]?\s*([A-Z][A-Za-z0-9&.,'’\s()\/-]{2,95}?)(?=\s*(?:\||•|©|$|\n)|(?<!\b(?:Pvt|Ltd|Inc|Co|Corp|No|St|Dr|Mr|Ms))\.(?=\s|$))/i
+  );
+  if (coMatch && coMatch[1]) {
+    const co = cleanLegalEntityName(coMatch[1]);
+    if (co && co.toLowerCase() !== explicitOrganizer.toLowerCase()) {
+      coOrganizers.push(co);
+    }
+  }
+
+  const legalRe =
+    /\b([A-Z][A-Za-z0-9&.'’\s-]{2,70}\s+(?:Pvt\.?\s*Ltd\.?|Private\s+Limited|Ltd\.?|Limited|LLP|Inc\.?|GmbH|Association|Council|Federation|Confederation|Foundation|Forum|Society|Chamber))\b/g;
+  let lm: RegExpExecArray | null;
+  while ((lm = legalRe.exec(text)) !== null) {
+    const entity = cleanLegalEntityName(lm[1]);
+    if (entity && !legalEntities.some((e) => e.toLowerCase() === entity.toLowerCase())) {
+      legalEntities.push(entity);
+    }
+    if (legalEntities.length >= 6) break;
+  }
+
+  return { explicitOrganizer, explicitRaw, coOrganizers, legalEntities };
 }
 
 function detectSiteState(
@@ -416,14 +625,17 @@ function detectSiteState(
   if (httpStatus === 403 || httpStatus === 401 || httpStatus === 429) {
     return "blocked";
   }
-  if (httpStatus === 404 || httpStatus === 410 || (httpStatus && httpStatus >= 500)) {
+  if (httpStatus && httpStatus >= 500) {
+    return "server_error";
+  }
+  if (httpStatus === 404 || httpStatus === 410) {
     return "dead";
   }
 
-  const sample = `${title}\n${bodyText.slice(0, 1800)}`;
+  const sample = `${title}\n${bodyText.slice(0, 2200)}`;
   if (FOR_SALE_PATTERNS.some((re) => re.test(sample))) return "for_sale";
   if (PARKED_PATTERNS.some((re) => re.test(sample))) return "parked";
-  if (bodyText.length < 300 && PLACEHOLDER_PATTERNS.some((re) => re.test(sample))) {
+  if (bodyText.length < 350 && PLACEHOLDER_PATTERNS.some((re) => re.test(sample))) {
     return "placeholder";
   }
   if (
@@ -484,7 +696,6 @@ async function fetchWithTimeout(
 
   try {
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-      // Validate protocol, hostname, AND resolved DNS IPs on initial request & EVERY redirect hop
       await assertSafePublicUrl(currentUrl);
 
       const res = await fetch(currentUrl, {
@@ -517,7 +728,6 @@ async function fetchWithTimeout(
         await res.body?.cancel().catch(() => {});
         return { status: res.status, finalUrl: currentUrl, html: "" };
       }
-      // Stream HTML and stop at 300 KB so huge pages never blow up RAM or latency
       const html = await readStreamCapped(res, MAX_HTML_BYTES);
       return { status: res.status, finalUrl: currentUrl, html };
     }
@@ -536,6 +746,10 @@ function parseJsonLd(
   city: string;
   state: string;
   country: string;
+  eventCity: string;
+  eventState: string;
+  eventCountry: string;
+  venueName: string;
   emails: string[];
   phones: string[];
   upcomingEvents: UpcomingEventInfo[];
@@ -546,6 +760,10 @@ function parseJsonLd(
     city: "",
     state: "",
     country: "",
+    eventCity: "",
+    eventState: "",
+    eventCountry: "",
+    venueName: "",
     emails: [] as string[],
     phones: [] as string[],
     upcomingEvents: [] as UpcomingEventInfo[],
@@ -562,12 +780,13 @@ function parseJsonLd(
     const rawType = obj["@type"];
     const types = Array.isArray(rawType) ? rawType.map(String) : rawType ? [String(rawType)] : [];
 
+    // Organization / Corporation HQ evidence ONLY (never polluted by Event.location!)
     if (
       types.some((t) =>
         /organization|corporation|localbusiness|eventorganizer|association/i.test(t)
       )
     ) {
-      if (!out.orgName && typeof obj.name === "string" && obj.name.trim().length <= 80) {
+      if (!out.orgName && typeof obj.name === "string" && obj.name.trim().length <= 90) {
         out.orgName = obj.name.trim();
       }
       if (typeof obj.email === "string") {
@@ -583,7 +802,11 @@ function parseJsonLd(
         if (!out.city && typeof addr.addressLocality === "string") out.city = addr.addressLocality.trim();
         if (!out.state && typeof addr.addressRegion === "string") out.state = addr.addressRegion.trim();
         if (!out.country && typeof addr.addressCountry === "string") out.country = addr.addressCountry.trim();
-        else if (!out.country && addr.addressCountry && typeof (addr.addressCountry as Record<string, unknown>).name === "string") {
+        else if (
+          !out.country &&
+          addr.addressCountry &&
+          typeof (addr.addressCountry as Record<string, unknown>).name === "string"
+        ) {
           out.country = String((addr.addressCountry as Record<string, unknown>).name).trim();
         }
         const parts = [
@@ -595,31 +818,47 @@ function parseJsonLd(
           .filter((x) => typeof x === "string" && x.trim())
           .map((x) => String(x).trim());
         if (!out.address && parts.length >= 2) {
-          out.address = parts.join(", ").slice(0, 140);
+          out.address = parts.join(", ").slice(0, 160);
         }
       }
     }
 
+    // Event venue stored SEPARATELY from Organization HQ!
     if (types.some((t) => /event/i.test(t) && !/organizer/i.test(t))) {
       const startDate = typeof obj.startDate === "string" ? obj.startDate.slice(0, 10) : "";
       const endDate = typeof obj.endDate === "string" ? obj.endDate.slice(0, 10) : "";
       const name = typeof obj.name === "string" ? obj.name.trim().slice(0, 90) : "";
       const isFuture = !startDate || startDate >= nowIso;
-      if (name && isFuture && out.upcomingEvents.length < 5) {
-        let locName = "";
-        const loc = obj.location as Record<string, unknown> | undefined;
-        if (loc && typeof loc === "object") {
-          if (typeof loc.name === "string") locName = loc.name.trim();
-          const lAddr = loc.address as Record<string, unknown> | undefined;
-          if (!locName && lAddr && typeof lAddr.addressLocality === "string") {
-            locName = lAddr.addressLocality.trim();
+      let locName = "";
+      const loc = obj.location as Record<string, unknown> | undefined;
+      if (loc && typeof loc === "object") {
+        if (typeof loc.name === "string") locName = loc.name.trim();
+        if (!out.venueName && locName) out.venueName = locName;
+        const lAddr = loc.address as Record<string, unknown> | undefined;
+        if (lAddr && typeof lAddr === "object") {
+          if (!out.eventCity && typeof lAddr.addressLocality === "string") {
+            out.eventCity = lAddr.addressLocality.trim();
+          }
+          if (!out.eventState && typeof lAddr.addressRegion === "string") {
+            out.eventState = lAddr.addressRegion.trim();
+          }
+          if (!out.eventCountry && typeof lAddr.addressCountry === "string") {
+            out.eventCountry = lAddr.addressCountry.trim();
           }
         }
+        if (!out.eventCity && locName) {
+          const vLoc = extractLocationHints(locName);
+          if (vLoc.city) out.eventCity = vLoc.city;
+          if (vLoc.state) out.eventState = vLoc.state;
+          if (vLoc.country) out.eventCountry = vLoc.country;
+        }
+      }
+      if (name && isFuture && out.upcomingEvents.length < 5) {
         out.upcomingEvents.push({
           name,
           startDate,
           endDate,
-          location: locName,
+          location: locName || out.eventCity,
           url: typeof obj.url === "string" ? obj.url : pageUrl,
         });
       }
@@ -647,16 +886,28 @@ function parseJsonLd(
   };
 }
 
-function findSecondaryLinks(
+export function discoverDepth2Links(
   $: cheerio.CheerioAPI,
   baseUrl: string,
   depth: CrawlDepth = 2
-): { internal: string[]; external: string[] } {
-  const contactLinks: string[] = [];
-  const eventLinks: string[] = [];
-  const portfolioLinks: string[] = [];
-  const aboutLinks: string[] = [];
-  const externalLinks: string[] = [];
+): {
+  contact: string[];
+  about: string[];
+  privacy: string[];
+  events: string[];
+  portfolio: string[];
+  external: string[];
+} {
+  const buckets = {
+    contact: [] as string[],
+    about: [] as string[],
+    privacy: [] as string[],
+    events: [] as string[],
+    portfolio: [] as string[],
+    external: [] as string[],
+  };
+  if (depth === 1) return buckets;
+
   const seen = new Set<string>();
   const seenExtDomains = new Set<string>();
   const baseRoot = getRootDomain(baseUrl);
@@ -687,42 +938,504 @@ function findSecondaryLinks(
         ) {
           seenExtDomains.add(targetRoot);
           seen.add(key);
-          externalLinks.push(resolved.toString());
+          buckets.external.push(resolved.toString());
         }
         return;
       }
 
-      const isContact =
-        /contact|reach-us|get-in-touch/i.test(href) || /\bcontact\b|\breach us\b/.test(label);
-      const isEvents =
-        /events?|exhibitors?|upcoming|calendar|shows?|editions?|expo/i.test(href) ||
-        /\bupcoming\b|\bevents\b|\bexhibitors?\b|\bshows\b|\bexpo\b/.test(label);
-      const isPortfolio =
-        /portfolio|our-work|brands|subsidiar|division/i.test(href) ||
-        /\bportfolio\b|\bour shows\b|\bour brands\b|\bour events\b/.test(label);
-      const isAbout = /about|who-we-are|organizer|organiser/i.test(href) || /\babout\b/.test(label);
-      if (!isContact && !isEvents && !isPortfolio && !isAbout) return;
-
-      seen.add(key);
-      if (isContact) contactLinks.push(resolved.toString());
-      else if (isEvents) eventLinks.push(resolved.toString());
-      else if (isPortfolio) portfolioLinks.push(resolved.toString());
-      else aboutLinks.push(resolved.toString());
+      if (/contact(-us)?|reach-us|get-in-touch/i.test(href) || /\bcontact(\s+us)?\b|\breach us\b/.test(label)) {
+        seen.add(key);
+        buckets.contact.push(resolved.toString());
+      } else if (/about(-us)?|who-we-are|organi[sz]er/i.test(href) || /\babout(\s+us)?\b|\borgani[sz]er\b/.test(label)) {
+        seen.add(key);
+        buckets.about.push(resolved.toString());
+      } else if (/privacy(-policy)?/i.test(href) || /\bprivacy(\s+policy)?\b/.test(label)) {
+        seen.add(key);
+        buckets.privacy.push(resolved.toString());
+      } else if (/events?|exhibitors?|upcoming|calendar|shows?|editions?|expo/i.test(href) || /\bupcoming\b|\bevents\b|\bexhibitors?\b|\bshows\b|\bexpo\b/.test(label)) {
+        seen.add(key);
+        buckets.events.push(resolved.toString());
+      } else if (/portfolio|our-work|brands|subsidiar|division/i.test(href) || /\bportfolio\b|\bour shows\b|\bour brands\b|\bour events\b/.test(label)) {
+        seen.add(key);
+        buckets.portfolio.push(resolved.toString());
+      }
     } catch {
       // ignore invalid URLs
     }
   });
 
-  if (depth === 1) return { internal: [], external: [] };
+  buckets.contact = buckets.contact.slice(0, 2);
+  buckets.about = buckets.about.slice(0, 2);
+  buckets.privacy = buckets.privacy.slice(0, 1);
+  buckets.events = buckets.events.slice(0, 2);
+  buckets.portfolio = buckets.portfolio.slice(0, 1);
+  buckets.external = depth === 3 ? buckets.external.slice(0, 3) : [];
+  return buckets;
+}
 
-  const internal = [
-    ...contactLinks.slice(0, 2),
-    ...eventLinks.slice(0, 2),
-    ...portfolioLinks.slice(0, 1),
-    ...aboutLinks.slice(0, 1),
-  ].slice(0, 5);
+export interface SubpageFixture {
+  url: string;
+  source: ContactSource;
+  html: string;
+}
 
-  return { internal, external: depth === 3 ? externalLinks.slice(0, 3) : [] };
+function classifySubpageSource(url: string): ContactSource {
+  if (/contact/i.test(url)) return "contact";
+  if (/privacy/i.test(url)) return "privacy";
+  if (/about|organi[sz]er/i.test(url)) return "about";
+  return "homepage";
+}
+
+function sortEmailsPreferCorporate(emails: string[]): string[] {
+  const unique = Array.from(new Set(emails.map((e) => e.toLowerCase())));
+  return unique.sort((a, b) => {
+    const aFree = FREE_EMAIL_DOMAINS.has(getRootDomain(a));
+    const bFree = FREE_EMAIL_DOMAINS.has(getRootDomain(b));
+    if (aFree !== bFree) return aFree ? 1 : -1;
+    return 0;
+  });
+}
+
+/**
+ * Pure HTML -> ScrapeResult parser shared by live scraping and offline fixture unit tests.
+ */
+export function parseScrapeFromHtml(
+  inputUrl: string,
+  finalUrl: string,
+  httpStatus: number | null,
+  html: string,
+  subpages: SubpageFixture[] = []
+): ScrapeResult {
+  const domain = safeHostname(inputUrl);
+  const finalDomain = safeHostname(finalUrl);
+  const baseResult: ScrapeResult = {
+    inputUrl,
+    normalizedUrl: inputUrl,
+    finalUrl,
+    domain,
+    finalDomain,
+    httpStatus,
+    reachable: httpStatus !== null && httpStatus >= 200 && httpStatus < 400,
+    siteState: "dead",
+    title: "",
+    ogSiteName: "",
+    metaDescription: "",
+    headingsText: "",
+    bodyText: "",
+    footerText: "",
+    jsonLdOrgName: "",
+    jsonLdAddress: "",
+    jsonLdCity: "",
+    jsonLdState: "",
+    jsonLdCountry: "",
+    upcomingEvents: [],
+    pagesCrawled: [finalUrl],
+    emails: [],
+    footerEmails: [],
+    phones: [],
+    footerPhones: [],
+    address: "",
+    city: "",
+    state: "",
+    country: "",
+    emailDomainMismatch: false,
+    mismatchedEmailDomains: [],
+    genericEmailsOnly: false,
+    copyrightText: "",
+    redirected: getRootDomain(finalDomain) !== getRootDomain(domain),
+    emailSources: {},
+    phoneSources: {},
+    explicitOrganizerText: "",
+    organizerCandidate: "",
+    organizerEvidenceSource: "",
+    coOrganizers: [],
+    aboutLegalName: "",
+    hqCity: "",
+    hqState: "",
+    hqCountry: "",
+    hqAddress: "",
+    eventCity: "",
+    eventState: "",
+    eventCountry: "",
+    venueName: "",
+    faxNumbersExcluded: [],
+    addressCandidates: [],
+  };
+
+  if (!html) {
+    baseResult.siteState = detectSiteState(httpStatus, "", "");
+    return baseResult;
+  }
+
+  const $ = cheerio.load(html);
+  const jsonLd = parseJsonLd($, finalUrl);
+  const ogSiteName = cleanText($('meta[property="og:site_name"]').attr("content") || "").slice(0, 90);
+
+  $("script, style, noscript, svg, iframe, template").remove();
+  $("br, p, div, li, td, th, h1, h2, h3, h4, span, a").after(" ");
+
+  let title = cleanText($("title").first().text());
+  const h1Text = cleanText($("h1").first().text());
+  if ((!title || /^(home|welcome|index|untitled|page|main)$/i.test(title.trim())) && h1Text && h1Text.length <= 80) {
+    title = h1Text;
+  }
+  const headingsList: string[] = [];
+  $("h1, h2, h3").each((_, el) => {
+    const t = cleanText($(el).text());
+    if (t && t.length >= 3 && t.length <= 120 && headingsList.length < 18) {
+      headingsList.push(t);
+    }
+  });
+  const headingsText = Array.from(new Set(headingsList)).join(" | ").slice(0, 1200);
+  const metaDescription = cleanText(
+    $('meta[name="description"]').attr("content") ||
+      $('meta[property="og:description"]').attr("content") ||
+      ""
+  );
+
+  // Extract footer elements separately (Priority 1)
+  const footerSelector = 'footer, [role="contentinfo"], [class*="footer" i], [id*="footer" i]';
+  const footerChunks: string[] = [];
+  const footerEmailsList: string[] = [];
+  const footerPhonesList: string[] = [];
+  const faxExcludedAll = new Set<string>();
+  const emailSources: Record<string, ContactSource> = {};
+  const phoneSources: Record<string, ContactSource> = {};
+  const phoneKeySet = new Set<string>();
+  const allPhones: string[] = [];
+  const allEmails: string[] = [];
+
+  const addEmail = (email: string, source: ContactSource) => {
+    const low = email.toLowerCase();
+    if (!emailSources[low]) emailSources[low] = source;
+    if (!allEmails.includes(low)) allEmails.push(low);
+  };
+  const addPhone = (phone: string, source: ContactSource) => {
+    const key = normalizePhoneKey(phone);
+    if (!key) return;
+    if (faxExcludedAll.has(key)) return;
+    if (!phoneKeySet.has(key)) {
+      phoneKeySet.add(key);
+      allPhones.push(phone);
+      phoneSources[phone] = source;
+    }
+  };
+
+  // Record JSON-LD contacts first
+  for (const em of jsonLd.emails) addEmail(em, "json-ld");
+  for (const ph of jsonLd.phones) addPhone(ph, "json-ld");
+
+  $(footerSelector).each((_, node) => {
+    const el = $(node);
+    const rawF = el.text();
+    const cleanedF = cleanText(rawF);
+    if (cleanedF.length > 10) footerChunks.push(cleanedF);
+    for (const em of extractEmailsFromScope($, el, rawF)) {
+      footerEmailsList.push(em);
+      addEmail(em, "footer");
+    }
+    const { phones, faxExcluded } = extractPhonesWithFaxFilter($, el, rawF);
+    for (const f of faxExcluded) faxExcludedAll.add(normalizePhoneKey(f));
+    for (const ph of phones) {
+      footerPhonesList.push(ph);
+      addPhone(ph, "footer");
+    }
+  });
+
+  const footerText = cleanText(Array.from(new Set(footerChunks)).join(" | ")).slice(0, 2600);
+  const copyrightMatch = (footerText || $("body").text()).match(
+    /(?:©|copyright|\(c\))\s*(?:20\d{2}\s*[-–]?\s*)?(?:20\d{2}\s*)?([^\n|•]{3,110})/i
+  );
+  const copyrightText = copyrightMatch ? cleanText(copyrightMatch[1]).slice(0, 110) : "";
+  const footerYear = extractYearFromText(footerText || copyrightText);
+
+  const fullBodyRaw = $("body").text();
+  const bodyText = cleanText(fullBodyRaw).slice(0, 7500);
+  const siteState = detectSiteState(httpStatus, title, bodyText);
+
+  // Homepage contacts (tagged as homepage only if not already found in footer/json-ld)
+  const homeFax = extractPhonesWithFaxFilter($, null, fullBodyRaw);
+  for (const f of homeFax.faxExcluded) faxExcludedAll.add(normalizePhoneKey(f));
+  for (const em of extractEmailsFromScope($, null, fullBodyRaw)) addEmail(em, "homepage");
+  for (const ph of homeFax.phones) addPhone(ph, "homepage");
+
+  // Filter out any phone later flagged as fax anywhere on the page
+  const cleanAllPhones = () => {
+    for (let i = allPhones.length - 1; i >= 0; i--) {
+      if (faxExcludedAll.has(normalizePhoneKey(allPhones[i]))) {
+        allPhones.splice(i, 1);
+      }
+    }
+  };
+  cleanAllPhones();
+
+  // Separate explicit organizer blocks from footer & body
+  const footerOrg = extractOrganizerBlocks(footerText);
+  const bodyOrg = extractOrganizerBlocks(bodyText);
+  let explicitOrganizer = footerOrg.explicitOrganizer || bodyOrg.explicitOrganizer;
+  let explicitRaw = footerOrg.explicitRaw || bodyOrg.explicitRaw;
+  const coOrganizers = Array.from(new Set([...footerOrg.coOrganizers, ...bodyOrg.coOrganizers]));
+  let aboutLegalName = "";
+
+  // Collect address candidates with source + year
+  const addressCandidates: AddressCandidate[] = [];
+  if (jsonLd.address) {
+    addressCandidates.push({
+      address: jsonLd.address,
+      city: jsonLd.city,
+      state: jsonLd.state,
+      country: jsonLd.country,
+      source: "json-ld",
+      isVenue: false,
+    });
+  }
+  addressCandidates.push(...extractAddressCandidates(footerText, "footer", footerYear));
+  const extraBodyChunks: string[] = [];
+
+  // Process Depth 2/3 subpages (contact -> about -> privacy priority)
+  for (const sub of subpages) {
+    if (!sub.html) continue;
+    const $sub = cheerio.load(sub.html);
+    const subLd = parseJsonLd($sub, sub.url);
+    if (!jsonLd.orgName && subLd.orgName) jsonLd.orgName = subLd.orgName;
+    if (!jsonLd.address && subLd.address) {
+      addressCandidates.push({
+        address: subLd.address,
+        city: subLd.city,
+        state: subLd.state,
+        country: subLd.country,
+        source: "json-ld",
+        isVenue: false,
+      });
+    }
+    if (!jsonLd.eventCity && subLd.eventCity) jsonLd.eventCity = subLd.eventCity;
+    if (!jsonLd.eventState && subLd.eventState) jsonLd.eventState = subLd.eventState;
+    if (!jsonLd.eventCountry && subLd.eventCountry) jsonLd.eventCountry = subLd.eventCountry;
+    if (!jsonLd.venueName && subLd.venueName) jsonLd.venueName = subLd.venueName;
+    for (const ev of subLd.upcomingEvents) {
+      if (jsonLd.upcomingEvents.length < 5 && !jsonLd.upcomingEvents.some((x) => x.name === ev.name)) {
+        jsonLd.upcomingEvents.push(ev);
+      }
+    }
+    for (const em of subLd.emails) addEmail(em, "json-ld");
+    for (const ph of subLd.phones) addPhone(ph, "json-ld");
+
+    $sub("script, style, noscript, svg, iframe, template").remove();
+    $sub("br, p, div, li, td, th, h1, h2, h3, h4, span, a").after(" ");
+    const subRaw = $sub("body").text();
+    const subClean = cleanText(subRaw).slice(0, 3200);
+    const subYear = extractYearFromText(subClean);
+
+    if (!baseResult.pagesCrawled.includes(sub.url)) baseResult.pagesCrawled.push(sub.url);
+
+    for (const em of extractEmailsFromScope($sub, null, subRaw)) addEmail(em, sub.source);
+    const subPhones = extractPhonesWithFaxFilter($sub, null, subRaw);
+    for (const f of subPhones.faxExcluded) faxExcludedAll.add(normalizePhoneKey(f));
+    for (const ph of subPhones.phones) addPhone(ph, sub.source);
+
+    const subOrg = extractOrganizerBlocks(subClean);
+    if (!explicitOrganizer && subOrg.explicitOrganizer) {
+      explicitOrganizer = subOrg.explicitOrganizer;
+      explicitRaw = subOrg.explicitRaw;
+    }
+    for (const co of subOrg.coOrganizers) {
+      if (!coOrganizers.includes(co)) coOrganizers.push(co);
+    }
+    if (sub.source === "about" && !aboutLegalName) {
+      aboutLegalName = subOrg.explicitOrganizer || subOrg.legalEntities[0] || "";
+    }
+    if ((sub.source === "contact" || sub.source === "privacy") && !aboutLegalName && subOrg.legalEntities[0]) {
+      aboutLegalName = subOrg.legalEntities[0];
+    }
+
+    if (sub.source === "contact" || sub.source === "about" || sub.source === "privacy") {
+      addressCandidates.push(...extractAddressCandidates(subClean, sub.source, subYear));
+      // Fallback: if no labeled address matched on contact page, look for direct street+city snippet
+      if (sub.source === "contact" && addressCandidates.every((c) => c.source !== "contact")) {
+        const directSan = sanitizeAddress(subClean);
+        if (directSan) {
+          const dLoc = extractLocationHints(directSan);
+          addressCandidates.push({
+            address: directSan,
+            city: dLoc.city,
+            state: dLoc.state,
+            country: dLoc.country,
+            source: "contact",
+            year: subYear,
+            isVenue: isVenueOnlyAddress(directSan),
+          });
+        }
+      }
+      extraBodyChunks.push(subClean.slice(0, 1100));
+    } else {
+      extraBodyChunks.push(subClean.slice(0, 800));
+    }
+  }
+  cleanAllPhones();
+
+  // Also gather address candidates from homepage body ONLY if none found yet
+  if (addressCandidates.filter((c) => !c.isVenue).length === 0) {
+    addressCandidates.push(...extractAddressCandidates(bodyText, "homepage", footerYear));
+  }
+
+  // Pick best HQ address (non-venue first; trust: json-ld -> contact -> footer -> about -> privacy -> homepage; newer year wins!)
+  const sourceRank: Record<ContactSource, number> = {
+    "json-ld": 6,
+    contact: 5,
+    footer: 4,
+    about: 3,
+    privacy: 2,
+    homepage: 1,
+  };
+  const hqCandidates = addressCandidates
+    .filter((c) => !c.isVenue && c.address)
+    .sort((a, b) => {
+      // Newer year beats older year when both have explicit years and are footer/contact
+      if (a.year && b.year && a.year !== b.year && a.source === b.source) {
+        return b.year - a.year;
+      }
+      return sourceRank[b.source] - sourceRank[a.source] || (b.year ?? 0) - (a.year ?? 0);
+    });
+  const bestHq = hqCandidates[0];
+  const venueCandidate = addressCandidates.find((c) => c.isVenue);
+
+  // Determine venueName & eventCity SEPARATELY from HQ
+  let venueName = jsonLd.venueName || "";
+  let venueSnippet = venueName;
+  const venueSearchText = `${bodyText}\n${metaDescription}`;
+  if (!venueName) {
+    for (const re of VENUE_NAME_PATTERNS) {
+      const m = venueSearchText.match(re);
+      if (m && m[0]) {
+        venueName = cleanText(m[0]);
+        const start = m.index ?? 0;
+        venueSnippet = cleanText(venueSearchText.slice(start, start + m[0].length + 45));
+        break;
+      }
+    }
+  }
+  const venueLoc = venueSnippet ? extractLocationHints(venueSnippet) : { city: "", state: "", country: "" };
+  const eventCity = jsonLd.eventCity || venueCandidate?.city || venueLoc.city || "";
+  const eventState = jsonLd.eventState || venueCandidate?.state || venueLoc.state || "";
+  const eventCountry = jsonLd.eventCountry || venueCandidate?.country || venueLoc.country || "";
+
+  // Derive HQ city/state/country strictly from HQ evidence — NEVER from event venue, NEVER default to India!
+  const sortedEmails = sortEmailsPreferCorporate(allEmails);
+  const footerFallbackLoc = extractLocationHints(footerText);
+  const phoneCountry = inferCountryFromPhone(allPhones);
+  const hqAddress = bestHq?.address || jsonLd.address || "";
+  const hqCity =
+    bestHq?.city ||
+    jsonLd.city ||
+    (!isVenueOnlyAddress(footerText) ? footerFallbackLoc.city : "") ||
+    "";
+  const hqState =
+    bestHq?.state ||
+    jsonLd.state ||
+    (!isVenueOnlyAddress(footerText) ? footerFallbackLoc.state : "") ||
+    "";
+  const hqCountry =
+    bestHq?.country ||
+    jsonLd.country ||
+    (!isVenueOnlyAddress(footerText) ? footerFallbackLoc.country : "") ||
+    phoneCountry ||
+    "";
+
+  // Domain vs Footer/Contact Email mismatch check (ignores subdomains & free providers!)
+  const siteRoot = getRootDomain(finalDomain || domain);
+  const footerAndContactEmails = sortedEmails.filter((em) => {
+    const src = emailSources[em];
+    return src === "footer" || src === "contact" || src === "privacy" || src === "json-ld";
+  });
+  const emailsToCompare = footerAndContactEmails.length > 0 ? footerAndContactEmails : sortedEmails;
+  const mismatchedDomains = new Set<string>();
+  let freeEmailCount = 0;
+  let corpEmailCount = 0;
+
+  for (const email of emailsToCompare) {
+    const emailDomain = getRootDomain(email);
+    if (!emailDomain) continue;
+    if (FREE_EMAIL_DOMAINS.has(emailDomain)) {
+      freeEmailCount++;
+      continue;
+    }
+    corpEmailCount++;
+    if (emailDomain !== siteRoot) {
+      mismatchedDomains.add(emailDomain);
+    }
+  }
+
+  // Organizer hierarchy resolution (Priority 3) — NEVER falls back to event name or bare domain slug!
+  const footerLegalClean = cleanLegalEntityName(footerOrg.legalEntities[0] || copyrightText);
+  let organizerCandidate = "";
+  let organizerEvidenceSource: ScrapeResult["organizerEvidenceSource"] = "";
+
+  if (explicitOrganizer) {
+    organizerCandidate = explicitOrganizer;
+    organizerEvidenceSource = "explicit";
+  } else if (footerLegalClean && /\b(pvt|ltd|limited|llp|inc|gmbh|council|association|federation|confederation|forum|society|foundation|chamber)\b/i.test(footerLegalClean)) {
+    organizerCandidate = footerLegalClean;
+    organizerEvidenceSource = "footer_legal";
+  } else if (jsonLd.orgName && !/^(home|welcome|index)$/i.test(jsonLd.orgName)) {
+    organizerCandidate = cleanLegalEntityName(jsonLd.orgName);
+    organizerEvidenceSource = organizerCandidate ? "json_ld" : "";
+  } else if (aboutLegalName) {
+    organizerCandidate = cleanLegalEntityName(aboutLegalName);
+    organizerEvidenceSource = organizerCandidate ? "about" : "";
+  } else if (mismatchedDomains.size > 0) {
+    const extDom = Array.from(mismatchedDomains)[0];
+    organizerCandidate = extDom;
+    organizerEvidenceSource = "email_domain";
+  }
+
+  const finalFooterEmails = sortEmailsPreferCorporate(footerEmailsList).slice(0, 8);
+  const finalEmails = sortedEmails.slice(0, 10);
+  const finalPhones = allPhones.slice(0, 8);
+
+  baseResult.title = title.slice(0, 180);
+  baseResult.ogSiteName = ogSiteName;
+  baseResult.metaDescription = metaDescription.slice(0, 400);
+  baseResult.headingsText = headingsText;
+  baseResult.bodyText = extraBodyChunks.length > 0 ? `${bodyText}\n${extraBodyChunks.join(" ")}`.slice(0, 9200) : bodyText;
+  baseResult.footerText = footerText;
+  baseResult.copyrightText = copyrightText;
+  baseResult.jsonLdOrgName = jsonLd.orgName;
+  baseResult.jsonLdAddress = jsonLd.address;
+  baseResult.jsonLdCity = jsonLd.city;
+  baseResult.jsonLdState = jsonLd.state;
+  baseResult.jsonLdCountry = jsonLd.country;
+  baseResult.upcomingEvents = jsonLd.upcomingEvents;
+  baseResult.siteState = siteState;
+  baseResult.footerEmails = finalFooterEmails;
+  baseResult.footerPhones = footerPhonesList.filter((p) => !faxExcludedAll.has(normalizePhoneKey(p))).slice(0, 6);
+  baseResult.emails = finalEmails;
+  baseResult.phones = finalPhones;
+  baseResult.emailSources = emailSources;
+  baseResult.phoneSources = phoneSources;
+  baseResult.explicitOrganizerText = explicitRaw;
+  baseResult.organizerCandidate = organizerCandidate;
+  baseResult.organizerEvidenceSource = organizerEvidenceSource;
+  baseResult.coOrganizers = coOrganizers;
+  baseResult.aboutLegalName = aboutLegalName;
+  baseResult.hqCity = hqCity;
+  baseResult.hqState = hqState;
+  baseResult.hqCountry = hqCountry;
+  baseResult.hqAddress = hqAddress;
+  baseResult.eventCity = eventCity;
+  baseResult.eventState = eventState;
+  baseResult.eventCountry = eventCountry;
+  baseResult.venueName = venueName;
+  baseResult.city = hqCity;
+  baseResult.state = hqState;
+  baseResult.country = hqCountry;
+  baseResult.address = hqAddress;
+  baseResult.faxNumbersExcluded = Array.from(faxExcludedAll).slice(0, 6);
+  baseResult.addressCandidates = addressCandidates.slice(0, 8);
+  baseResult.mismatchedEmailDomains = Array.from(mismatchedDomains);
+  baseResult.emailDomainMismatch = baseResult.mismatchedEmailDomains.length > 0;
+  baseResult.genericEmailsOnly = corpEmailCount === 0 && freeEmailCount > 0;
+
+  return baseResult;
 }
 
 export async function scrapeWebsite(
@@ -771,16 +1484,10 @@ export async function scrapeWebsite(
   let fetched: { status: number; finalUrl: string; html: string } | null = null;
   let lastError = "";
 
-  // Block literal private/local/metadata hostnames immediately (SSRF protection)
   if (isBlockedHostname(domain)) {
-    return {
-      ...baseResult,
-      siteState: "blocked",
-      error: "Blocked private or local address",
-    };
+    return { ...baseResult, siteState: "blocked", error: "Blocked private or local address" };
   }
 
-  // Fast DNS pre-check (<100ms) — also checks alternate www/bare host and blocks private IPs
   let dnsReachable = false;
   let blockedByPrivateIp = false;
   const hostVariants = [domain];
@@ -803,21 +1510,12 @@ export async function scrapeWebsite(
     }
   }
   if (blockedByPrivateIp) {
-    return {
-      ...baseResult,
-      siteState: "blocked",
-      error: "Blocked private or reserved IP",
-    };
+    return { ...baseResult, siteState: "blocked", error: "Blocked private or reserved IP" };
   }
   if (!dnsReachable) {
-    return {
-      ...baseResult,
-      siteState: "dead",
-      error: "DNS not found (ENOTFOUND)",
-    };
+    return { ...baseResult, siteState: "dead", error: "DNS not found (ENOTFOUND)" };
   }
 
-  // Try URL variants: original, http fallback, and www/bare alternate
   const attempts = [inputUrl];
   if (inputUrl.startsWith("https://")) {
     attempts.push(inputUrl.replace(/^https:\/\//, "http://"));
@@ -834,6 +1532,9 @@ export async function scrapeWebsite(
       ? parsedIn.hostname.slice(4)
       : `www.${parsedIn.hostname}`;
     attempts.push(`${parsedIn.protocol}//${altHost}${parsedIn.pathname === "/" ? "" : parsedIn.pathname}${parsedIn.search}`);
+    if (parsedIn.protocol === "https:") {
+      attempts.push(`http://${altHost}${parsedIn.pathname === "/" ? "" : parsedIn.pathname}${parsedIn.search}`);
+    }
   }
   const uniqueAttempts = Array.from(new Set(attempts));
 
@@ -841,9 +1542,8 @@ export async function scrapeWebsite(
   for (let idx = 0; idx < uniqueAttempts.length; idx++) {
     const url = uniqueAttempts[idx];
     try {
-      const res = await fetchWithTimeout(url, idx === 0 ? timeoutMs : Math.min(timeoutMs, 4000));
+      const res = await fetchWithTimeout(url, idx === 0 ? timeoutMs : Math.min(timeoutMs, 3500));
       fetched = res;
-      // Stop immediately on usable HTML or explicit bot-block (jump straight to curl_cffi)
       if (
         (res.status >= 200 && res.status < 400 && res.html.length > 300) ||
         res.status === 401 ||
@@ -856,22 +1556,16 @@ export async function scrapeWebsite(
       const msg = err instanceof Error ? err.message : String(err);
       lastError = msg;
       if (/^Blocked (private|non-HTTP)/i.test(msg)) {
-        return {
-          ...baseResult,
-          siteState: "blocked",
-          error: msg,
-        };
+        return { ...baseResult, siteState: "blocked", error: msg };
       }
       if (msg.toLowerCase().includes("abort")) {
         baseResult.siteState = "timeout";
         timedOutOnFirst = true;
-        // Don't burn another 8-16s retrying alternate hosts after a hard timeout
         break;
       }
     }
   }
 
-  // Trigger curl_cffi Chrome TLS fallback ONLY for real bot blocks / 503 / tiny JS shells (skip hard timeouts!)
   const needsCffiFallback =
     !timedOutOnFirst &&
     (!fetched ||
@@ -895,177 +1589,70 @@ export async function scrapeWebsite(
     };
   }
 
-  baseResult.httpStatus = fetched.status;
-  baseResult.finalUrl = fetched.finalUrl;
-  baseResult.finalDomain = safeHostname(fetched.finalUrl);
-  baseResult.redirected =
-    getRootDomain(baseResult.finalDomain) !== getRootDomain(baseResult.domain);
-  baseResult.pagesCrawled.push(fetched.finalUrl);
-  baseResult.reachable = fetched.status >= 200 && fetched.status < 400;
-
-  if (!fetched.html) {
-    baseResult.siteState = detectSiteState(fetched.status, "", "");
-    return baseResult;
+  // First pass parse to check site state and discover contact/about/privacy links
+  const homeParsed = parseScrapeFromHtml(inputUrl, fetched.finalUrl, fetched.status, fetched.html);
+  if (depth === 1 || homeParsed.siteState !== "ok" || !fetched.html) {
+    return homeParsed;
   }
 
+  // Discover priority internal pages: contact -> about -> privacy -> events/portfolio
   const $ = cheerio.load(fetched.html);
-
-  // 1) Extract JSON-LD structured data & Open Graph BEFORE stripping <script> tags!
-  const jsonLd = parseJsonLd($, fetched.finalUrl);
-  const ogSiteName = cleanText(
-    $('meta[property="og:site_name"]').attr("content") || ""
-  ).slice(0, 80);
-
-  // 2) Strip scripts/styles/noscript/svg FIRST so JS/CSS never leaks into footer/copyright/address!
-  $("script, style, noscript, svg, iframe, template").remove();
-
-  // Add whitespace separators after inline/block tags so adjacent text doesn't glue emails/words together
-  $("br, p, div, li, td, th, h1, h2, h3, h4, span, a").after(" ");
-
-  let title = cleanText($("title").first().text());
-  const h1Text = cleanText($("h1").first().text());
-  if ((!title || /^(home|welcome|index|untitled|page|main)$/i.test(title.trim())) && h1Text && h1Text.length <= 80) {
-    title = h1Text;
-  }
-  const headingsList: string[] = [];
-  $("h1, h2, h3").each((_, el) => {
-    const t = cleanText($(el).text());
-    if (t && t.length >= 3 && t.length <= 120 && headingsList.length < 18) {
-      headingsList.push(t);
-    }
-  });
-  const headingsText = Array.from(new Set(headingsList)).join(" | ").slice(0, 1200);
-
-  const metaDescription = cleanText(
-    $('meta[name="description"]').attr("content") ||
-      $('meta[property="og:description"]').attr("content") ||
-      ""
-  );
-
-  // Extract footer from cleaned DOM
-  const footerSelectors = [
-    "footer",
-    "[role='contentinfo']",
-    ".footer",
-    "#footer",
-    ".site-footer",
-    ".main-footer",
+  const links = discoverDepth2Links($, fetched.finalUrl, depth);
+  const fallbackPaths = ["/contact", "/contact-us", "/about", "/about-us", "/privacy-policy"];
+  const orderedSubTargets: string[] = [
+    ...links.contact,
+    ...links.about,
+    ...links.privacy,
+    ...links.events,
+    ...links.portfolio,
   ];
-  const footerChunks: string[] = [];
-  let footerEmails: string[] = [];
-  let footerPhones: string[] = [];
-
-  for (const sel of footerSelectors) {
-    const el = $(sel);
-    if (el.length > 0) {
-      const fText = cleanText(el.text());
-      if (fText.length > 10) footerChunks.push(fText);
-      footerEmails.push(...extractEmailsFromScope($, el, el.text()));
-      footerPhones.push(...extractPhonesFromScope($, el, el.text()));
-    }
-  }
-
-  const footerText = cleanText(Array.from(new Set(footerChunks)).join(" | ")).slice(0, 2200);
-  footerEmails = Array.from(new Set(footerEmails));
-  footerPhones = Array.from(new Set(footerPhones));
-
-  // Find copyright line (often names the actual parent organizer!)
-  const copyrightMatch = (footerText || $("body").text()).match(
-    /(?:©|copyright|\(c\))\s*(?:20\d{2}\s*[-–]?\s*)?(?:20\d{2}\s*)?([^\n|•]{3,90})/i
-  );
-  const copyrightText = copyrightMatch ? cleanText(copyrightMatch[1]).slice(0, 90) : "";
-
-  // Extract secondary internal (+ optional external for depth=3) links
-  const secondaryLinks = findSecondaryLinks($, fetched.finalUrl, depth);
-
-  const fullBodyRaw = $("body").text();
-  const bodyText = cleanText(fullBodyRaw).slice(0, 7500);
-
-  const siteState = detectSiteState(fetched.status, title, bodyText);
-  baseResult.title = title.slice(0, 180);
-  baseResult.ogSiteName = ogSiteName;
-  baseResult.metaDescription = metaDescription.slice(0, 400);
-  baseResult.headingsText = headingsText;
-  baseResult.bodyText = bodyText;
-  baseResult.footerText = footerText;
-  baseResult.copyrightText = copyrightText;
-  baseResult.jsonLdOrgName = jsonLd.orgName;
-  baseResult.jsonLdAddress = jsonLd.address;
-  baseResult.jsonLdCity = jsonLd.city;
-  baseResult.jsonLdState = jsonLd.state;
-  baseResult.jsonLdCountry = jsonLd.country;
-  baseResult.upcomingEvents = [...jsonLd.upcomingEvents];
-  baseResult.siteState = siteState;
-
-  let allEmails = Array.from(
-    new Set([...jsonLd.emails, ...footerEmails, ...extractEmailsFromScope($, null, fullBodyRaw)])
-  );
-  let allPhones = Array.from(
-    new Set([...jsonLd.phones, ...footerPhones, ...extractPhonesFromScope($, null, fullBodyRaw)])
-  );
-  let contactLocationText = footerText;
-  let extraBodyChunks: string[] = [];
-
-  // Level 2+: internal contact/events/portfolio/about pages (+ fallback /contact-us, /contact)
-  if (depth >= 2 && siteState === "ok") {
-    const subTargets = [...secondaryLinks.internal];
-    if (allEmails.length === 0 && subTargets.every((l) => !/contact/i.test(l))) {
+  for (const fp of fallbackPaths) {
+    if (orderedSubTargets.every((u) => !u.toLowerCase().includes(fp))) {
       try {
-        subTargets.unshift(new URL("/contact-us", fetched.finalUrl).toString());
-        subTargets.push(new URL("/contact", fetched.finalUrl).toString());
+        orderedSubTargets.push(new URL(fp, fetched.finalUrl).toString());
       } catch {
         // ignore
       }
     }
+  }
 
-    const targets = Array.from(new Set(subTargets)).slice(0, allEmails.length === 0 ? 4 : 2);
-    // Fast-path: skip extra subpage fetches when homepage already has email + phone + rich text
-    const needsSubpages =
-      allEmails.length === 0 || allPhones.length === 0 || bodyText.length < 1200;
-    if (targets.length > 0 && needsSubpages) {
-      const subResults = await Promise.allSettled(
-        targets.map((link) => fetchWithTimeout(link, Math.min(timeoutMs, 4000)))
-      );
-      for (let i = 0; i < subResults.length; i++) {
-        const settled = subResults[i];
-        if (settled.status !== "fulfilled") continue;
-        const sub = settled.value;
-        if (sub.status >= 200 && sub.status < 400 && sub.html) {
-          const $sub = cheerio.load(sub.html);
-          const subLd = parseJsonLd($sub, sub.finalUrl || targets[i]);
-          if (!baseResult.jsonLdOrgName && subLd.orgName) baseResult.jsonLdOrgName = subLd.orgName;
-          if (!baseResult.jsonLdCity && subLd.city) baseResult.jsonLdCity = subLd.city;
-          if (!baseResult.jsonLdState && subLd.state) baseResult.jsonLdState = subLd.state;
-          if (!baseResult.jsonLdCountry && subLd.country) baseResult.jsonLdCountry = subLd.country;
-          if (!baseResult.jsonLdAddress && subLd.address) baseResult.jsonLdAddress = subLd.address;
-          for (const ev of subLd.upcomingEvents) {
-            if (baseResult.upcomingEvents.length < 5 && !baseResult.upcomingEvents.some((x) => x.name === ev.name)) {
-              baseResult.upcomingEvents.push(ev);
-            }
-          }
-          $sub("script, style, noscript, svg, iframe, template").remove();
-          $sub("br, p, div, li, td, th, h1, h2, h3, h4, span, a").after(" ");
-          const subText = $sub("body").text();
-          baseResult.pagesCrawled.push(sub.finalUrl || targets[i]);
-          allEmails = Array.from(new Set([...allEmails, ...subLd.emails, ...extractEmailsFromScope($sub, null, subText)]));
-          allPhones = Array.from(new Set([...allPhones, ...subLd.phones, ...extractPhonesFromScope($sub, null, subText)]));
-          const cleanedSub = cleanText(subText).slice(0, 1800);
-          if (/contact/i.test(targets[i])) {
-            contactLocationText = `${contactLocationText}\n${cleanedSub}`;
-          }
-          if (/events?|show|expo|portfolio|about/i.test(targets[i])) {
-            extraBodyChunks.push(cleanedSub.slice(0, 900));
-          }
-        }
+  const needsDeepInfo =
+    homeParsed.emails.length === 0 ||
+    homeParsed.phones.length === 0 ||
+    !homeParsed.hqAddress ||
+    !homeParsed.organizerCandidate ||
+    homeParsed.genericEmailsOnly;
+
+  const uniqueTargets = Array.from(new Set(orderedSubTargets)).slice(0, needsDeepInfo ? 4 : 2);
+  const subpages: SubpageFixture[] = [];
+
+  if (uniqueTargets.length > 0) {
+    const subResults = await Promise.allSettled(
+      uniqueTargets.map((link) => fetchWithTimeout(link, Math.min(timeoutMs, 3500)))
+    );
+    for (let i = 0; i < subResults.length; i++) {
+      const settled = subResults[i];
+      if (settled.status !== "fulfilled") continue;
+      const sub = settled.value;
+      if (sub.status >= 200 && sub.status < 400 && sub.html) {
+        const finalSubUrl = sub.finalUrl || uniqueTargets[i];
+        subpages.push({
+          url: finalSubUrl,
+          source: classifySubpageSource(finalSubUrl),
+          html: sub.html,
+        });
       }
     }
   }
 
-  // Level 3: external linked event/brand sites (tagged as external context — cannot prove ownership alone!)
-  if (depth === 3 && siteState === "ok" && secondaryLinks.external.length > 0) {
+  const finalParsed = parseScrapeFromHtml(inputUrl, fetched.finalUrl, fetched.status, fetched.html, subpages);
+
+  // Depth 3: visit up to 3 external linked event domains as context (SSRF-checked)
+  if (depth === 3 && links.external.length > 0) {
     const extResults = await Promise.allSettled(
-      secondaryLinks.external.map((link) => fetchWithTimeout(link, Math.min(timeoutMs, 4500)))
+      links.external.map((link) => fetchWithTimeout(link, Math.min(timeoutMs, 4000)))
     );
+    const extNotes: string[] = [];
     for (let i = 0; i < extResults.length; i++) {
       const settled = extResults[i];
       if (settled.status !== "fulfilled") continue;
@@ -1074,53 +1661,14 @@ export async function scrapeWebsite(
         const $ext = cheerio.load(ext.html);
         $ext("script, style, noscript, svg, iframe, template").remove();
         const extTitle = cleanText($ext("title").first().text()).slice(0, 90);
-        const extUrl = ext.finalUrl || secondaryLinks.external[i];
-        baseResult.pagesCrawled.push(`[ext] ${extUrl}`);
-        extraBodyChunks.push(`[Linked external site: ${extTitle}]`);
+        finalParsed.pagesCrawled.push(`[ext] ${ext.finalUrl || links.external[i]}`);
+        extNotes.push(`[Linked external site: ${extTitle}]`);
       }
     }
-  }
-
-  if (extraBodyChunks.length > 0) {
-    baseResult.bodyText = `${baseResult.bodyText}\n${extraBodyChunks.join(" ")}`.slice(0, 8800);
-  }
-
-  baseResult.footerEmails = footerEmails.slice(0, 8);
-  baseResult.footerPhones = footerPhones.slice(0, 6);
-  baseResult.emails = allEmails.slice(0, 10);
-  baseResult.phones = allPhones.slice(0, 8);
-
-  // Strict trust-ordered location extraction: JSON-LD PostalAddress -> Footer/Contact -> Meta/Body
-  const footerLoc = extractLocationHints(contactLocationText);
-  const fallbackLoc = extractLocationHints(`${metaDescription}\n${bodyText.slice(0, 1200)}`);
-  baseResult.city = baseResult.jsonLdCity || footerLoc.city || fallbackLoc.city;
-  baseResult.state = baseResult.jsonLdState || footerLoc.state || fallbackLoc.state;
-  baseResult.country = baseResult.jsonLdCountry || footerLoc.country || fallbackLoc.country;
-  baseResult.address = baseResult.jsonLdAddress || footerLoc.address || fallbackLoc.address;
-
-  // Domain vs Footer/All Email mismatch check (key rule from Meta AI chat!)
-  const siteRoot = getRootDomain(baseResult.finalDomain || baseResult.domain);
-  const emailsToCompare = baseResult.footerEmails.length > 0 ? baseResult.footerEmails : baseResult.emails;
-  const mismatchedDomains = new Set<string>();
-  let freeEmailCount = 0;
-  let corpEmailCount = 0;
-
-  for (const email of emailsToCompare) {
-    const emailDomain = getRootDomain(email);
-    if (!emailDomain) continue;
-    if (FREE_EMAIL_DOMAINS.has(emailDomain)) {
-      freeEmailCount++;
-      continue;
-    }
-    corpEmailCount++;
-    if (emailDomain !== siteRoot) {
-      mismatchedDomains.add(emailDomain);
+    if (extNotes.length > 0) {
+      finalParsed.bodyText = `${finalParsed.bodyText}\n${extNotes.join(" ")}`.slice(0, 9600);
     }
   }
 
-  baseResult.mismatchedEmailDomains = Array.from(mismatchedDomains);
-  baseResult.emailDomainMismatch = baseResult.mismatchedEmailDomains.length > 0;
-  baseResult.genericEmailsOnly = corpEmailCount === 0 && freeEmailCount > 0;
-
-  return baseResult;
+  return finalParsed;
 }
