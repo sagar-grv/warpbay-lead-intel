@@ -3,7 +3,7 @@
 > **B2B event organizer screening, enrichment, and ranking platform** built on a **\$0 stack** (`Next.js 15.5 App Router` · `React 19` · `TypeScript` · `Tailwind CSS` · `IndexedDB` · multi-provider free LLM router · `Vercel Hobby`).
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-warpbay--lead--intel.vercel.app-8b5cf6?style=for-the-badge&logo=vercel)](https://warpbay-lead-intel.vercel.app)
-[![Tests](https://img.shields.io/badge/Tests-57%2F57%20passing-10b981?style=for-the-badge&logo=node.js)](./tests)
+[![Tests](https://img.shields.io/badge/Tests-98%2F98%20passing-10b981?style=for-the-badge&logo=node.js)](./tests)
 [![Stack](https://img.shields.io/badge/Cost-%240%20Free%20Tier-0ea5e9?style=for-the-badge)](./ARCHITECTURE.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-slate?style=for-the-badge)](./LICENSE)
 
@@ -36,8 +36,15 @@ WarpBay takes bulk lists of company and event website URLs, scrapes them safely,
   - **OpenRouter:** `meta-llama/llama-3.3-70b-instruct:free` → `google/gemma-3-12b-it:free` → `qwen/qwen-2.5-72b-instruct:free`
   - **Heuristic Fallback (`\$0`, zero keys):** Deterministic placement-weighted signal scoring across 13 negative keyword categories.
 - Smart per-model and per-provider cooldowns (`404`/`410` → `10m`, `401`/`403` provider → `5m`, `429` → `30s`, transient `5xx`/timeout/bad JSON → `15s`) so broken models are skipped across large batches.
-- **Evidence-First Classification & No Hallucination:** Verifies LLM organizer, location, and contact claims against scraped page text; disables AI Rescue invention on blocked, dead, parked, for-sale, timeout, or 5xx sites; never defaults country to India; and never substitutes event names or domain slugs as Organizer Name.
-- **Calibrated 6-Tier Scoring Rubric:** Enforces strict caps in code (`85–95` verified own B2B organizer with registration proof, `70–84` incomplete / `Venue + Organizer`, `50–69` `Media + Events`, `20–32` agency/client-work, `10–19` stall builder / venue-only / supplier, `0–9` dead / parked / for-sale / `5xx`).
+- **Evidence-First Classification & Shared Finalizer:** Both LLM and Heuristic modes pass through one shared `finalizeClassifiedRow()` step enforcing strict claim/quote checks, organizer name cleaning (stripping nav noise, slogans, trailing location prose, honorifics like `Dr`/`Mr`/`Shri`, and dangling initials), parent `PLC`/`GmbH`/`AG`/`NV`/`SA` HQ blanking on India events (`Parent company, HQ not verified`), local subsidiary priority, and strict bare-domain/lowercase-phrase rejection.
+- **Contact & Directory Hygiene:** Adaptive streaming HTML cap (`350 KB` early stop up to `1.5 MB` for large SSR pages), Cloudflare/WAF/403/520 challenge stripping, strict RFC/alpha-TLD email validation (rejects IP literals), non-organizer section filtering (exhibitor/speaker/sponsor/member/MSME-DI lists), utility inbox deprioritization (`privacy@`, `careers@`, `webmaster@`, `itsupport@`), and automatic dropping of 3+ unowned third-party `.gov`/`.nic` directory emails and matching phones.
+- **Resilient Reachability & TLS Fallbacks:** Retries bare ↔ `www` and `https` ↔ `http` variants with SSRF checks on every hop, separates expired TLS errors (`Server error (verify)` `25`) from dead domains, and checks public DNS-over-HTTPS before marking a site `Dead / parked`.
+- **Canonical 20-Type Taxonomy & Calibrated Score Caps:** Maps all LLM free-text labels into 20 canonical types in code (`Organizer (B2B expo)`, `Organizer (expo + conference)`, `Government (also organizes)`, `Association (also organizes)`, `Venue + Organizer`, `B2C expo`, `Media + Events`, `Event agency`, `Stall fabrication`, `Blocked (verify)`, `Server error (verify)`, `Dead / parked`, etc.) with unified caps:
+  - **`95`** requires all 4: non-brand legal organizer + email + phone + HQ address (**`90`** requires ≥3/4)
+  - **`84` max** for **Heuristic mode**, `Government (also organizes)`, `Association (also organizes)` (incl. Export Promotion Councils / federations / chambers / nodal agencies), and `Venue + Organizer` (strict ownership proof)
+  - **`82` max** for brand-only organizers with no legal entity and no HQ
+  - **`55` max** for `B2C expo` (book fairs, literature festivals, comic cons, consumer expos — enforced even for government/association hosts)
+  - **`0–32`** for agencies (`20–32`), stall builders / venue-only (`10–19`), and dead/parked (`0–9`)
 
 ### 3. Production Security Hardening
 - **Hop-by-Hop SSRF & DNS-Rebinding Defense:** Manual redirect validation (`max 5 hops`) + DNS-resolved IP checks blocking loopback, RFC1918, link-local/cloud metadata (`169.254.169.254`), and IPv6-mapped private addresses across initial URLs, subpages, Level-3 links, and Python fallback (`scripts/fetch_one.py`).
@@ -60,9 +67,9 @@ WarpBay takes bulk lists of company and event website URLs, scrapes them safely,
 flowchart LR
   UI["React 19 Dashboard (IndexedDB + Pagination)"] -->|"Chunks: max 8 (Depth 1-2) / max 3 (Depth 3)"| API["POST /api/analyze-batch"]
   API --> Guard["security.ts (Origin + IP Limit + HMAC Quota + Optional Passcode)"]
-  Guard --> Scraper["scraper.ts (assertSafePublicUrl + manual redirects + 300 KB cap)"]
+  Guard --> Scraper["scraper.ts (assertSafePublicUrl + manual redirects + adaptive 350KB-1.5MB cap)"]
   Scraper -->|"Local only (403/503)"| CFFI["scripts/fetch_one.py (curl_cffi TLS)"]
-  Scraper --> Classify["classifier.ts (Signals + Prompt Isolation + Quote Check)"]
+  Scraper --> Classify["classifier.ts (Signals + Prompt Isolation + Shared Finalizer)"]
   Classify --> Router["llm-fallback.ts (Round-Robin + Cooldowns)"]
   Router --> Providers["Groq -> Gemini -> NVIDIA -> OpenRouter -> Heuristic ($0)"]
   UI --> Chat["POST /api/chat (Bounded <=250 rows)"]
@@ -80,9 +87,9 @@ See [**ARCHITECTURE.md**](./ARCHITECTURE.md) and [**SECURITY.md**](./SECURITY.md
 | **Frontend** | Next.js `15.5.31` (App Router), React `19`, TypeScript `5.7`, Tailwind CSS `3.4`, `lucide-react` |
 | **Client Storage** | Browser IndexedDB (zero-dependency singleton handle + domain cache) |
 | **Backend / APIs** | Next.js Node.js Route Handlers (`/api/analyze-batch`, `/api/chat`, `/api/sheets-push`, `/api/test-llm`, `/api/health`, `/api/auth/*`), `zod`, `p-limit` |
-| **Scraping** | Native streaming `fetch` (300 KB cap) + `cheerio` · Optional local Python `curl_cffi` fallback |
-| **AI Routing** | Groq, Google Gemini, NVIDIA NIM, OpenRouter free tiers + Heuristic engine |
-| **Testing** | Zero-dependency Node built-in `node --test` + custom ESM TS loader (`57/57` passing) |
+| **Scraping** | Native streaming `fetch` (adaptive `350 KB` → `1.5 MB` cap, `60s` route budget) + `cheerio` + DoH fallback · Optional local Python `curl_cffi` |
+| **AI Routing** | Groq, Google Gemini, NVIDIA NIM, OpenRouter free tiers + Heuristic engine (`≤ 84` cap) |
+| **Testing** | Zero-dependency Node built-in `node --test` + custom ESM TS loader (`98/98` passing across 14 suites) |
 | **Hosting & CI/CD** | Vercel Hobby (`\$0`) connected to GitHub `main` (auto-deploy on push) |
 
 ---
@@ -118,12 +125,12 @@ Open [http://localhost:3000](http://localhost:3000). Works out-of-the-box in **H
 Uses Node's built-in test runner with **zero extra test dependencies** (Node 22.15+ / 26+):
 
 ```bash
-npm test            # 57/57 unit, security & 20-case regression tests
+npm test            # 98/98 unit, security & regression tests (14 suites)
 npx tsc --noEmit    # Strict TypeScript check
 npm run build       # Production Next.js build
 ```
 
-Test coverage includes URL normalization/deduplication, SSRF DNS/IPv6-mapped/scheme blocking, HMAC passcode cookies, quota tampering, sliding-window IP rate limiting, Origin CSRF checks, prompt-injection tag escaping, secret log redaction, CSV/TSV formula neutralization, email TLD preservation/deobfuscation, Fax exclusion and phone normalization, HQ vs. event venue separation, organizer resolution hierarchy, 6-tier score capping, pause/resume set-difference, multi-provider LLM cooldown failover, and 20 offline mocked-HTML regression fixtures.
+Test coverage includes URL normalization/deduplication, SSRF DNS/IPv6-mapped/scheme blocking, HMAC passcode cookies, quota tampering, sliding-window IP rate limiting, Origin CSRF checks, prompt-injection tag escaping, secret log redaction, CSV/TSV formula neutralization, email TLD preservation/deobfuscation, Cloudflare/WAF/520 challenge stripping, `.gov`/`.nic` directory drops (including mixed non-gov sets), DNS/DoH/TLS fallbacks, Fax exclusion and phone normalization, HQ vs. event venue separation, parent `PLC`/`GmbH` HQ blanking (including foreign-only phone India events), organizer honorific/stopword cleaning, shared finalizer caps (`95` = 4/4, `90` ≥ 3/4, heuristic `≤ 84`, brand-only no-HQ `≤ 82`, B2C `≤ 55`, council/govt `≤ 84`), pause/resume set-difference, multi-provider LLM cooldown failover, and 50+ offline mocked-HTML regression fixtures.
 
 ---
 
@@ -143,6 +150,11 @@ For zero-OAuth Google Sheets syncing, paste [`scripts/google_sheets_webhook.gs`]
 ## Engineering Commit Highlights
 
 ```text
+3f821a9 fix(intel): parent HQ India check, honorific strip & council/govt initiative detection
+cdbed23 fix(intel): shared finalizer, heuristic 84 cap, gov dir drop & B2C precedence
+7ea9c44 fix(intel): parent HQ guard, gov directory drop, DoH fallback & cap order
+57b49e5 fix(intel): handle unseen-batch WAF, directory, B2C, govt, subsidiary & TLS patterns
+bcd1f0f fix(intel): pick earliest HQ city, ignore regional branches & trim prefixes
 bbfeaf0 chore(auth): allow open AI access when WARPBAY_REVIEWER_PASSCODE is unset
 13f2d16 docs: add ARCHITECTURE.md and SECURITY.md for internship review
 52ce386 test(security): add auth, quota, SSRF redirect & prompt-injection tests
