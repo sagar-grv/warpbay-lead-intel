@@ -515,9 +515,9 @@ export function cleanPhone(raw: string): string | null {
   if (!trimmed.includes("(") && trimmed.includes(")")) {
     trimmed = trimmed.replace(/\)/g, "");
   }
-  // Normalize 0091 -> +91 and strip trailing slash extension fragments (e.g. "4716 8826/834" -> "4716 8826")
+  // Normalize 0091 -> +91 and strip trailing slash extension fragments (e.g. "4716 8826/834" or "904 1613 / 18")
   trimmed = trimmed.replace(/^0091[\s.-]*/, "+91 ");
-  trimmed = trimmed.replace(/\/\d{2,5}$/, "").trim();
+  trimmed = trimmed.replace(/\s*\/\s*\d{2,5}$/, "").trim();
   // Fix bad Indian trunk zero formatting like "+91 033 2479 0019" or "+91 (080) 2676 1598"
   trimmed = trimmed.replace(/^\+91[\s.-]*\(?0([1-9]\d{1,3})\)?[\s.-]*/, "+91 $1 ");
   trimmed = trimmed.replace(/\s+/g, " ").trim();
@@ -525,9 +525,16 @@ export function cleanPhone(raw: string): string | null {
   if (!trimmed || /^[-–—]/.test(trimmed) || /[a-zA-Z]/.test(trimmed)) return null;
   const digits = trimmed.replace(/\D/g, "");
   if (digits.length < 10 || digits.length > 15) return null;
-  // Reject repeated single digit or placeholder/sequential patterns (12345, 00000, 123-12345, etc.)
+  // Reject malformed glued country code on 10-digit unspaced Indian/local mobile (e.g. +9422255221)
+  if (/^\+[6-9]\d{9}$/.test(trimmed)) return null;
+  // Reject repeated single digit or placeholder/sequential patterns (1234, 4000 1234, 12345, 00000, 99999, etc.)
   if (/^(\d)\1{7,}$/.test(digits)) return null;
-  if (/(?:12345|23456|34567|45678|56789|98765|00000|11111|22222|33333|44444|55555|66666|77777|88888|99999)/.test(digits)) {
+  if (
+    /(?:12345|23456|34567|45678|56789|98765|00000|11111|22222|33333|44444|55555|66666|77777|88888|99999)/.test(
+      digits
+    ) ||
+    /(?:4000[\s-]*1234|\b1234$)/.test(trimmed)
+  ) {
     return null;
   }
   if (/123[\s.-]*12345/i.test(trimmed) || /^(?:0123456789|1234567890|0987654321|9876543210)$/.test(digits.slice(-10))) {
@@ -674,17 +681,26 @@ export function isVenueOnlyAddress(raw: string): boolean {
 }
 
 export function sanitizeAddress(raw: string): string {
-  // Strip trailing Email / Mobile / Tel / Phone label + value and inline email tokens cleanly
+  // Strip leading labels (Location, Address, Contact, Head Office) and trailing CTA/contact tails cleanly
   const cleaned = raw
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
-    .split(/\s+(?:e-?mail|mobile|mob|tel|telephone|phone|ph)\s*[:\-]/i)[0]
+    .replace(/^(?:(?:location|address|contact|head\s+office|registered\s+office|corporate\s+office|branch\s+office)\s*[:\-–—]?\s*)+/i, "")
+    .split(/\s+(?:(?:e-?mail|mobile|mob|tel|telephone|phone|ph|call)\b\s*[:\-]|\bcall\s+\+\d|\bemail\s+join\b|\bjoin\s+our\s+commun\w*|\bsubscribe\b|\bnewsletter\b|\bfollow\s+us\b)/i)[0]
     .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, " ")
     .replace(/\s+/g, " ")
     .replace(/^[,:;\s-]+|[,:;\s-]+$/g, "")
     .trim();
   if (!cleaned || cleaned.length < 10) return "";
   if (/\b(?:e-?mail|mobile|mob)\s*[:\-]/i.test(cleaned)) return "";
+  // Reject navigation/skip-link/menu/supporting-association text masquerading as addresses
+  if (
+    /\b(?:skip\s+to\s+content|toggle\s+navigation|home\s+organi[sz]er|why\s+[A-Z][a-z]+|supporting\s+association|event\s+promot\w*|exhibitors?\s+supporting|focused\s+sector|navigation|dropdown\s+menu)\b/i.test(
+      cleaned
+    )
+  ) {
+    return "";
+  }
   if (
     /[{}();=<>\[\]↗→•]{1,}|function\s*\(|var\s+\w+\s*=|return\s+(false|true)|emailfld|indexof|document\.|window\.|cookies|captcha|all rights reserved|subscribe|privacy policy|phone number \(optional\)|book a live walkthrough|online registration & abstract|get directions|schedule pick a time|quick links|opening hours|contact person|exhibitor feedback|photo gallery|video gallery|copyright\s*©/i.test(
       cleaned
@@ -864,6 +880,7 @@ export function cleanLegalEntityName(raw: string): string {
   }
   let cleaned = preTrim
     .replace(LEGAL_ENTITY_CLEAN_RE, "")
+    .replace(/^(?:(?:head|registered|corporate|branch)\s+office\s*[:\-–—]?\s*)+/i, "")
     .replace(/^(?:co-?|jointly\s+)?(?:organi[sz]ed|managed|presented|hosted)\s+by\s*[:\-–—]?\s*/i, "")
     .replace(/^team\s+(?=[A-Z][A-Za-z0-9&.'\s-]{2,})/i, "")
     .replace(/\s+(?:since|est\.?|established)\s+\d{4}\b.*$/i, "")
@@ -938,10 +955,44 @@ export function cleanLegalEntityName(raw: string): string {
     .trim();
 
   if (!cleaned || cleaned.length < 2 || cleaned.length > 90) return "";
-  // Reject names shorter than 4 chars unless uppercase acronym (2-3 chars)
+  // Reject names shorter than 4 chars unless uppercase acronym (2-4 chars handled in finalizer with expansion check)
   if (cleaned.length < 4 && !/^[A-Z]{2,3}$/.test(cleaned)) return "";
   // Reject single lowercase fragment words or clipped lowercase starts
   if (/^[a-z]+$/.test(cleaned) || /^[a-z]{2,}\s+/.test(cleaned)) return "";
+  // Reject testimonial / speaker / person-name (incl. Al-Last, McLast, O'Last) + spaced hyphen + unrelated org
+  const spacedHyphenParts = cleaned.split(/\s+[-–—]\s+/);
+  if (spacedHyphenParts.length === 2) {
+    const leftName = spacedHyphenParts[0].trim();
+    const rightOrg = spacedHyphenParts[1].trim();
+    const looksLikePersonName = /^[A-Z][a-z]+(?:\s+(?:Al-|El-|Mc|Mac|O'|D'|De\s+|Van\s+|Von\s+)?[A-Za-z][A-Za-z'-]+){1,2}$/.test(leftName);
+    const rightIsUnrelatedOrg =
+      /\b(association|hospital|university|institute|college|school|foundation|society|clinic|heart|medical\s+center|bank)\b/i.test(rightOrg) ||
+      !/\b(pvt|ltd|limited|llp|inc|llc|gmbh|plc|events?|exhibitions?|expo|trade\s+fair)\b/i.test(rightOrg);
+    if (looksLikePersonName && rightIsUnrelatedOrg) {
+      return "";
+    }
+  }
+  if (/\b(?:speaker|testimonial|chief\s+guest)\b/i.test(cleaned)) return "";
+  // Reject region/country list + contact / sales office / representative office / distributor
+  if (
+    /(?:[A-Z][a-z]+\s*[-–—,&]\s*){2,}[A-Z][a-z]+.*\b(?:contact|sales\s+office|representative\s+office|distributor)\b/i.test(
+      cleaned
+    ) ||
+    /\b(?:switzerland|germany|holland|netherlands|france|italy|spain|uk|usa|india|singapore|malaysia|dubai|uae|china|japan)\b.*\b(?:contact|sales\s+office|representative\s+office|distributor)\b/i.test(
+      cleaned
+    )
+  ) {
+    return "";
+  }
+  // Reject ticketing / registration / booking / travel / hotel / payment partner labels (including glued *Tickets)
+  if (
+    /\b(?:ticketing\s+partner|registration\s+partner|booking\s+partner|travel\s+partner|hotel\s+partner|payment\s+partner|official\s+tickets?)\b/i.test(
+      cleaned
+    ) ||
+    /(?:^|\b|[a-z])tickets?$/i.test(cleaned)
+  ) {
+    return "";
+  }
   // Reject book/author/recommended/conference-heading concatenations
   if (
     /\b(?:recommended\s+by|book\s+recommended|conference\s*(?:&|and)\s*exposition\s+book|\bauthor\b|\bbook\b)\b/i.test(

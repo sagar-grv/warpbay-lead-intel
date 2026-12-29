@@ -111,7 +111,7 @@ describe("llm-fallback system", () => {
 
   it("classifies failure messages cleanly for compact UI badges", () => {
     assert.equal(classifyFailureKind("LLM HTTP 429: rate limit"), "429");
-    assert.equal(classifyFailureKind("LLM HTTP 404: not found"), "404");
+    assert.equal(classifyFailureKind("LLM HTTP 404: not found"), "model-404");
     assert.equal(classifyFailureKind("LLM HTTP 401: unauthorized"), "auth");
     assert.equal(classifyFailureKind("The operation was aborted due to timeout"), "timeout");
     assert.equal(classifyFailureKind("No JSON object found"), "bad-json");
