@@ -43,7 +43,7 @@ export function clearModelCooldowns(): void {
 export function classifyFailureKind(rawMessage: string): string {
   const m = rawMessage.toLowerCase();
   if (m.includes("429") || m.includes("rate limit")) return "429";
-  if (m.includes("404") || m.includes("410") || m.includes("not found")) return "404";
+  if (m.includes("model-404") || m.includes("404") || m.includes("410") || m.includes("not found")) return "model-404";
   if (m.includes("401") || m.includes("403") || m.includes("unauthorized") || m.includes("invalid api key")) {
     return "auth";
   }
@@ -56,7 +56,7 @@ export function classifyFailureKind(rawMessage: string): string {
 
 function getCooldownMs(kind: string): { scope: "provider" | "model"; ms: number } {
   if (kind === "auth") return { scope: "provider", ms: 5 * 60 * 1000 };
-  if (kind === "404") return { scope: "model", ms: 10 * 60 * 1000 };
+  if (kind === "model-404" || kind === "404") return { scope: "model", ms: 10 * 60 * 1000 };
   if (kind === "429") return { scope: "model", ms: 30 * 1000 };
   return { scope: "model", ms: 15 * 1000 };
 }
@@ -162,6 +162,7 @@ export async function runWithModelFallback<T>(
   let attempts = 0;
   let firstFailure: string | undefined;
   let lastError: Error | null = null;
+  const failedReasons: string[] = [];
   const failedProvidersInRun = new Set<ConcreteProvider>();
 
   for (const target of candidates) {
@@ -186,12 +187,18 @@ export async function runWithModelFallback<T>(
       if (kind === "auth") {
         failedProvidersInRun.add(target.provider);
       }
+      const label = `${target.provider}:${target.model} (${kind})`;
+      failedReasons.push(label);
       if (!firstFailure) {
-        firstFailure = `${target.provider}:${target.model} (${kind})`;
+        firstFailure = label;
       }
       lastError = err instanceof Error ? err : new Error(msg);
     }
   }
 
+  if (failedReasons.length > 0) {
+    const summaryErr = new Error(`All LLM targets failed: ${failedReasons.slice(0, 4).join(" -> ")}`);
+    throw summaryErr;
+  }
   throw lastError ?? new Error(firstFailure || "All models failed");
 }
