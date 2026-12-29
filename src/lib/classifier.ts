@@ -13,7 +13,16 @@ import {
   runWithModelFallback,
 } from "./llm-fallback";
 import { wrapUntrustedData } from "./prompt-safety";
-import { cleanLegalEntityName, extractLocationHints, inferCountryFromPhone, normalizeCityName, normalizeCountryName } from "./scraper";
+import {
+  cleanLegalEntityName,
+  extractLocationHints,
+  inferCountryFromPhone,
+  LOW_PRIORITY_INBOX_RE,
+  normalizeCityName,
+  normalizeCountryName,
+  sanitizeAddress,
+} from "./scraper";
+import { FREE_EMAIL_DOMAINS } from "./keywords";
 import type { AnalyzedRow, CanonicalType, LLMConfig, NegativeSignalHit, ScrapeResult } from "./types";
 import { getRootDomain } from "./url-utils";
 
@@ -101,7 +110,8 @@ export function mapToCanonicalType(
   rawEventType: string,
   scrape: ScrapeResult,
   signals: ReturnType<typeof detectSignals>,
-  resolvedOrganizerName = ""
+  resolvedOrganizerName = "",
+  extraNotes = ""
 ): CanonicalType {
   if (scrape.siteState === "blocked" || scrape.siteState === "timeout") return "Blocked (verify)";
   if (scrape.siteState === "server_error") return "Server error (verify)";
@@ -120,28 +130,34 @@ export function mapToCanonicalType(
   const isMedia = /\b(magazine|news|media\s+portal|journal|publication|editorial|articles|press)\b/i.test(
     `${scrape.title} ${scrape.metaDescription} ${rawType}`
   );
-  // Rule 1: Check B2C BEFORE Government so government book fairs / lit fests / public festivals cap at 55!
+  // Rule 1 & 4: Case-insensitive B2C check across title, eventType, notes, meta, headings, and bodyText BEFORE Government/Association!
+  const b2cCorpus = `${titleMeta} ${scrape.headingsText} ${rawEventType} ${extraNotes} ${scrape.bodyText}`.toLowerCase();
   const isB2c =
-    /\b(consumer\s+expo|consumer\s+fair|fan\s+con(?:vention)?|comic\s+con|book\s+fair|literature\s+festival|lit\s+fest|pop\s+culture|public\s+tickets|general\s+public|flea\s+market|bridal\s+show|lifestyle\s+exhibition|food\s+festival|cosplay)\b/i.test(
-      `${titleMeta} ${scrape.headingsText.toLowerCase()}`
-    ) || /\b(public\s+tickets|visitor\s+tickets\s+for\s+general\s+public)\b/i.test(hay);
-  // Rule 1: Run Government detection with LLM-resolved final organizer name included
+    /\b(consumer\s+expo|consumer\s+fair|fan\s+con(?:vention)?|comic\s+con|book\s+fair|literature\s+festival|lit\s+fest|pop\s+culture|public\s+tickets|visitor\s+tickets\s+for\s+general\s+public|flea\s+market|bridal\s+show|lifestyle\s+exhibition|food\s+festival|cosplay)\b/i.test(
+      b2cCorpus
+    ) ||
+    (!/\b(?:not\s+(?:open\s+)?to|no)\s+(?:the\s+)?general\s+public\b/i.test(b2cCorpus) &&
+      /\bgeneral\s+public\b/i.test(`${titleMeta} ${scrape.headingsText} ${rawEventType} ${extraNotes}`));
+  // Rule 1 & 4: Run Government & Council/Federation/Chamber/Nodal Agency detection with final resolved organizer name
   const isGovernment =
     /\.(gov|nic)\.[a-z]{2}$/i.test(getRootDomain(scrape.finalDomain || scrape.domain)) ||
     /\b(department\s+of|ministry\s+of|government\s+of|govt\.?\s+of|nodal\s+agency|state\s+government|directorate\s+of)\b/i.test(
-      `${scrape.title} ${orgCheckText} ${scrape.footerText}`
+      `${scrape.title} ${orgCheckText} ${scrape.footerText} ${scrape.bodyText.slice(0, 2000)}`
     );
-  const isAssociation = /\b(association|confederation|federation|chamber\s+of\s+commerce|export\s+promotion\s+council|council\s+of\s+india|council)\b/i.test(
-    `${scrape.title} ${orgCheckText}`
-  );
+  const isAssociation =
+    /\b(association|confederation|federation|chamber\s+of\s+commerce|chamber|export\s+promotion\s+council|council\s+of\s+india|council|nodal\s+agency)\b/i.test(
+      `${scrape.title} ${orgCheckText} ${scrape.metaDescription} ${scrape.footerText.slice(0, 1200)}`
+    ) ||
+    /\b(export\s+promotion\s+council|nodal\s+agency)\b/i.test(hay);
   // Rule 5: Venue + Organizer requires explicit venue ownership/operator signals (NOT "own shows" or generic convention centre mentions!)
   const hasExplicitVenueOwnership =
     /\b(venue\s+operator|hall\s+rental|book\s+(?:a|our)\s+hall|host\s+your\s+event\s+at\s+our\s+venue|our\s+halls|exhibition\s+centre\s+owner)\b/i.test(
       hay
     ) ||
-    /\b(exhibition\s+cent(?:er|re)|convention\s+cent(?:er|re)|trade\s+expositions?)\b/i.test(
+    (/\b(exhibition\s+cent(?:er|re)|convention\s+cent(?:er|re)|trade\s+expositions?)\b/i.test(
       `${scrape.title} ${scrape.jsonLdOrgName} ${orgCheckText}`
-    ) && !/\b(ventures|media|events|publications|fairs)\b/i.test(resolvedOrganizerName || scrape.organizerCandidate || "");
+    ) &&
+      !/\b(ventures|media|events|publications|fairs)\b/i.test(resolvedOrganizerName || scrape.organizerCandidate || ""));
   const hasOwnShowsMention = /\bown\s+shows?\b|\bflagship\s+shows?\b|\bupcoming\s+exhibitions?\b|\bbook\s+(?:a|your)\s+stall\b|\bexhibitor\s+registration\b/i.test(
     hay
   );
@@ -158,7 +174,7 @@ export function mapToCanonicalType(
   const lt = (rawType || "").toLowerCase();
   const ev = (rawEventType || "").toLowerCase();
   if (signals.isStallFabInTitle && !signals.hasOwnRegistrationProof) return "Stall fabrication";
-  // B2C cap (55) applies even if Government or exhibitor/sponsor signals exist
+  // B2C cap (55) applies even if Government, Association, or exhibitor/sponsor signals exist
   if (isB2c || /b2c|entertainment|concert|fan\s+con/.test(lt)) return "B2C expo";
   if (hasExplicitVenueOwnership && (signals.hasOwnRegistrationProof || hasOwnShowsMention)) {
     return "Venue + Organizer";
@@ -312,8 +328,10 @@ export function capScoreByTypeAndNotes(
     return Math.max(50, Math.min(finalScore, 65));
   }
 
-  // Brand fallback organizer caps at 88
-  if (ctx.isBrandFallback && finalScore > 88) {
+  // Brand-only organizer with no legal entity and no HQ caps at 82; with HQ caps at 88
+  if (ctx.isBrandFallback && ctx.hasHqCity === false && finalScore > 82) {
+    finalScore = 82;
+  } else if (ctx.isBrandFallback && finalScore > 88) {
     finalScore = 88;
   }
 
@@ -324,9 +342,9 @@ export function capScoreByTypeAndNotes(
     finalScore = 90;
   }
 
-  // Heuristic mode max score is strictly 92
-  if (ctx.isHeuristicMode && finalScore > 92) {
-    return 92;
+  // Heuristic mode max score is strictly 84
+  if (ctx.isHeuristicMode && finalScore > 84) {
+    return 84;
   }
 
   return Math.min(finalScore, 95);
@@ -940,89 +958,46 @@ function classifyHeuristic(
     type = "Unclear (low signals)";
   }
 
-  const canonicalType = mapToCanonicalType(type, eventType, scrape, signals, organizer.name);
-  const isCanonicalVenuePlus = canonicalType === "Venue + Organizer";
-  const isJsShellOrganizer = isSparseJsShell && hasMetaOrganizerProof;
-  const isStaleOrganizer = signals.hasOldEditionOnly && /Organizer|Association/.test(canonicalType);
-  const hasMultipleShows =
-    (scrape.upcomingEvents && scrape.upcomingEvents.length >= 2) ||
-    /\b(multi|portfolio|flagship|our\s+shows|upcoming\s+exhibitions|editions?|series|\d{2,}\+\s*(?:b2b\s+)?(?:shows?|events?|exhibitions?|summits?))\b/i.test(
-      `${scrape.title} ${scrape.metaDescription} ${scrape.bodyText}`
-    );
-
-  // Rule 7: Heuristic mode requires >=3 of 4 evidence fields (org, email, phone, HQ) for score 90, weak evidence caps at 84!
-  const hasDomainOnlyOrg = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test((organizer.name || "").trim());
-  const cleanHeuristicOrg = hasDomainOnlyOrg ? "" : organizer.name;
-  const heuristicEvidenceCount =
-    (cleanHeuristicOrg ? 1 : 0) +
-    (scrape.emails.length > 0 ? 1 : 0) +
-    (scrape.phones.length > 0 ? 1 : 0) +
-    (hqCity && hqCountry ? 1 : 0);
-
-  let baseHeuristicScore = rawScore;
-  if (isJsShellOrganizer && baseHeuristicScore < 55) baseHeuristicScore = 58;
-  if (isStaleOrganizer && baseHeuristicScore < 65) baseHeuristicScore = 66;
-  if (
-    /^Organizer/.test(canonicalType) &&
-    organizer.verified &&
-    cleanHeuristicOrg &&
-    (signals.hasOwnRegistrationProof || (signals.hasDatedUpcomingEvent && signals.positiveWeight >= 20)) &&
-    baseHeuristicScore < 70
-  ) {
-    baseHeuristicScore = 72;
-  }
-  if (
-    (canonicalType === "Association (also organizes)" || canonicalType === "Government (also organizes)") &&
-    (signals.hasOwnRegistrationProof || signals.hasDatedUpcomingEvent) &&
-    baseHeuristicScore < 70
-  ) {
-    baseHeuristicScore = 72;
-  }
-  if (canonicalType === "Not checked") baseHeuristicScore = 15;
-  if (heuristicEvidenceCount <= 1 && baseHeuristicScore > 84) baseHeuristicScore = 84;
-  else if (heuristicEvidenceCount === 2 && baseHeuristicScore > 88) baseHeuristicScore = 88;
-  if (baseHeuristicScore > 84 && (!cleanHeuristicOrg || organizer.source === "about" || organizer.source === "email_domain")) {
-    baseHeuristicScore = 84;
-  }
-
-  const score = capScoreByTypeAndNotes(baseHeuristicScore, canonicalType, "", {
-    hasClearLegalOrganizer: Boolean(cleanHeuristicOrg) && organizer.verified && signals.hasDatedUpcomingEvent && !signals.hasOldEditionOnly,
-    hasRecurringOwnB2BEvent: hasRecurringOwnB2BEvent || (signals.hasOwnRegistrationProof && signals.hasDatedUpcomingEvent),
-    hasClientWorkSignals: signals.hasClientWorkSignals && !signals.isStallFabInTitle,
-    isStallOrVenueOnly: canonicalType === "Stall fabrication" || canonicalType === "Venue",
-    isVenuePlusOrganizer: isCanonicalVenuePlus,
-    isBrandFallback: organizer.source === "brand",
-    hasSingleEventOnly: !hasMultipleShows,
-    hasHqCity: Boolean(hqCity && hqCountry),
-    isStaleOnly: isStaleOrganizer,
-    isJsShell: isJsShellOrganizer,
-    isHeuristicMode: true,
-    siteState: scrape.siteState,
-  });
-
-  const baseNote = buildLeadNotes(scrape, signals, { ...organizer, name: cleanHeuristicOrg }, canonicalType, score);
-  let notes =
-    canonicalType === "Not checked"
-      ? "JS-rendered site / insufficient HTML text; verify manually"
-      : isJsShellOrganizer
-      ? `${baseNote ? `${baseNote}; ` : ""}JS-rendered shell (meta/sitemap evidence only); verify`
-      : baseNote;
-  if (canonicalType === "Government (also organizes)" && !/government organizer/i.test(notes)) {
-    notes = `Government organizer${notes ? `; ${notes}` : ""}`;
-  }
+  const finalized = finalizeClassifiedRow(
+    {
+      companyOrEventName: cleanTitleName(scrape.title, scrape.finalDomain || scrape.domain),
+      rawType: type,
+      eventType,
+      score: rawScore,
+      organizerName: organizer.name,
+      organizerVerified: organizer.verified,
+      organizerSource: organizer.source,
+      isBrandFallback: organizer.source === "brand",
+      city: hqCity,
+      state: hqState,
+      country: hqCountry,
+      address: hqAddress,
+      notes: "",
+    },
+    scrape,
+    signals,
+    { mode: "heuristic" }
+  );
 
   return {
     website: scrape.inputUrl,
-    companyOrEventName: cleanTitleName(scrape.title, scrape.finalDomain || scrape.domain),
-    type: canonicalType,
-    eventType,
-    score: Math.max(0, score),
-    organizerName: cleanHeuristicOrg,
-    organizerVerified: organizer.verified,
-    emails: scrape.emails,
-    phones: scrape.phones,
+    companyOrEventName: finalized.companyOrEventName,
+    type: finalized.type,
+    eventType: finalized.eventType,
+    score: Math.max(0, finalized.score),
+    organizerName: finalized.organizerName,
+    organizerVerified: finalized.organizerVerified,
+    emails: finalized.emails,
+    phones: finalized.phones,
     ...baseLocation,
-    notes,
+    address: finalized.address,
+    city: finalized.city,
+    state: finalized.state,
+    country: finalized.country,
+    hqCity: finalized.city,
+    hqState: finalized.state,
+    hqCountry: finalized.country,
+    notes: finalized.notes,
     status: "done",
     siteState: scrape.siteState,
     httpStatus: scrape.httpStatus,
@@ -1031,6 +1006,312 @@ function classifyHeuristic(
     positiveSignals: signals.positiveSignals,
     negativeSignals: signals.negativeSignals,
     pagesCrawled: scrape.pagesCrawled,
+  };
+}
+
+interface FinalizeDraft {
+  companyOrEventName: string;
+  rawType: string;
+  eventType: string;
+  score: number;
+  organizerName: string;
+  organizerVerified: boolean;
+  organizerSource?: ScrapeResult["organizerEvidenceSource"];
+  isBrandFallback: boolean;
+  city: string;
+  state: string;
+  country: string;
+  address: string;
+  notes: string;
+}
+
+interface FinalizeOptions {
+  mode: "heuristic" | "llm";
+  quoteVerified?: boolean;
+}
+
+/**
+ * Single shared finalizer applied identically to BOTH LLM and heuristic results.
+ * Enforces organizer validation, email/directory drops, address sanitization,
+ * state cleanup, parent PLC/GmbH HQ blanking, B2C/Government/Association/Council caps,
+ * brand-only caps, evidence gating (95=4/4, 90>=3/4), and heuristic cap (<=84).
+ */
+export function finalizeClassifiedRow(
+  draft: FinalizeDraft,
+  scrape: ScrapeResult,
+  signals: ReturnType<typeof detectSignals>,
+  options: FinalizeOptions
+): {
+  companyOrEventName: string;
+  type: CanonicalType;
+  eventType: string;
+  score: number;
+  organizerName: string;
+  organizerVerified: boolean;
+  emails: string[];
+  phones: string[];
+  city: string;
+  state: string;
+  country: string;
+  address: string;
+  notes: string;
+} {
+  const isHeuristicMode = options.mode === "heuristic";
+  const siteRoot = getRootDomain(scrape.finalDomain || scrape.domain);
+
+  // 1. Organizer name validation & cleaning (reject bare domain slugs & nav noise)
+  let finalOrgName = (draft.organizerName || "").trim();
+  let isBrandFallback = draft.isBrandFallback;
+  let orgSource = draft.organizerSource;
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(finalOrgName)) {
+    finalOrgName = "";
+  }
+  if (finalOrgName && !isBrandFallback) {
+    finalOrgName = cleanLegalEntityName(finalOrgName);
+  }
+  let finalOrgVerified = Boolean(finalOrgName) && draft.organizerVerified;
+  const allowBrandFallback =
+    signals.hasOwnRegistrationProof ||
+    signals.positiveWeight >= 35 ||
+    (scrape.upcomingEvents && scrape.upcomingEvents.length > 0);
+  if (!finalOrgName && allowBrandFallback) {
+    const brandFallback = resolveOrganizerName(scrape, { allowBrandFallback: true });
+    if (brandFallback.name && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(brandFallback.name.trim())) {
+      finalOrgName = brandFallback.name;
+      finalOrgVerified = brandFallback.verified;
+      isBrandFallback = brandFallback.source === "brand";
+      orgSource = brandFallback.source;
+    }
+  }
+
+  // 2. Utility email drop & third-party .gov/.nic directory drop (count >= 3 & none match site/org)
+  let finalEmails = Array.from(new Set(scrape.emails.map((e) => e.toLowerCase())));
+  let finalPhones = [...scrape.phones];
+  const nonUtility = finalEmails.filter((em) => !LOW_PRIORITY_INBOX_RE.test(em));
+  if (nonUtility.length > 0) {
+    finalEmails = nonUtility;
+  }
+  const orgTokens = finalOrgName
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !/^(pvt|ltd|private|limited|llp|inc|plc|gmbh|group|events|india|global|the|and|gov|nic|com|org|net|edu|mail|email)$/.test(t));
+  const isThirdPartyGov = (em: string) => {
+    const dom = getRootDomain(em);
+    return /(?:^|\.)(gov|nic)\.[a-z]{2}$/i.test(dom) && dom !== siteRoot;
+  };
+  const anyMatchesSiteOrOrg = finalEmails.some((em) => {
+    const dom = getRootDomain(em);
+    if (FREE_EMAIL_DOMAINS.has(dom)) return false;
+    return dom === siteRoot || orgTokens.some((t) => dom.includes(t));
+  });
+  const thirdPartyGovCount = finalEmails.filter(isThirdPartyGov).length;
+  if (thirdPartyGovCount >= 3 && !anyMatchesSiteOrOrg) {
+    finalEmails = finalEmails.filter((em) => !isThirdPartyGov(em));
+    finalPhones = [];
+  }
+
+  // 3. Address sanitizer, city/country normalization, and state === country cleanup
+  let finalCity = normalizeCityName(draft.city || "");
+  let finalState = (draft.state || "").trim();
+  let finalCountry = normalizeCountryName(draft.country || "");
+  let finalAddress = draft.address ? sanitizeAddress(draft.address) : "";
+
+  // 4. Parent PLC/GmbH/AG/NV/SA HQ blanking guard (India event + India contacts + foreign HQ)
+  let parentHqBlanked = false;
+  const isParentEntity = /\b(plc|gmbh|ag|nv|sa)\b/i.test(finalOrgName);
+  const hasIndiaContacts =
+    finalEmails.some((e) => /\.in$/i.test(e)) ||
+    finalPhones.some((p) => p.replace(/\s+/g, "").startsWith("+91")) ||
+    /\.in$/i.test(siteRoot);
+  const eventIsIndia =
+    (scrape.eventCountry || "").toLowerCase() === "india" ||
+    /\bindia\b/i.test(`${scrape.title} ${scrape.metaDescription} ${scrape.bodyText.slice(0, 1200)}`);
+  if (
+    isParentEntity &&
+    hasIndiaContacts &&
+    eventIsIndia &&
+    finalCountry &&
+    finalCountry.toLowerCase() !== "india"
+  ) {
+    finalCity = "";
+    finalState = "";
+    finalCountry = "";
+    finalAddress = "";
+    parentHqBlanked = true;
+  }
+
+  if (finalState && finalCountry && finalState.toLowerCase() === finalCountry.toLowerCase()) {
+    finalState = "";
+  }
+
+  // 5. Canonical type (B2C across all fields BEFORE Government/Association/Council!)
+  const canonicalType = mapToCanonicalType(
+    draft.rawType,
+    draft.eventType,
+    scrape,
+    signals,
+    finalOrgName,
+    draft.notes
+  );
+
+  // 6. If Government type chosen, never keep a private secretariat/agency company as Organizer Name
+  let secretariatMoved = "";
+  if (
+    canonicalType === "Government (also organizes)" &&
+    /\b(communications|sci-?tech|agency|secretariat|events?\s+pvt|media\s+pvt)\b/i.test(finalOrgName)
+  ) {
+    secretariatMoved = finalOrgName;
+    const govMatch = `${scrape.title} ${scrape.footerText} ${scrape.bodyText}`.match(
+      /\b((?:Department|Ministry|Government|Govt\.?)\s+of\s+[A-Z][A-Za-z\s&]{2,55}?)(?=\s*(?:\||,|\.|©|\n|$))/
+    );
+    finalOrgName = govMatch ? govMatch[1].trim() : "";
+    finalOrgVerified = Boolean(finalOrgName);
+  }
+
+  // 7. Score evidence gating (unified across BOTH LLM and heuristic modes!)
+  const isSparseJsShell = scrape.bodyText.length < 180;
+  const hasMetaOrganizerProof = /\b(expo|exhibition|trade\s+show|trade\s+fair|summit|b2b\s+conference|confex)\b/i.test(
+    `${scrape.title} ${scrape.ogSiteName} ${scrape.metaDescription} ${scrape.headingsText}`
+  );
+  const isJsShellOrganizer = isSparseJsShell && hasMetaOrganizerProof;
+  const isStaleOrganizer = signals.hasOldEditionOnly && /Organizer|Association/.test(canonicalType);
+  const isVenuePlusOrganizer = canonicalType === "Venue + Organizer";
+  const hasRecurringOwnB2BEvent =
+    signals.hasOwnRegistrationProof && signals.hasDatedUpcomingEvent && finalOrgVerified;
+  const hasMultipleShows =
+    (scrape.upcomingEvents && scrape.upcomingEvents.length >= 2) ||
+    /\b(multi|portfolio|flagship|our\s+shows|upcoming\s+exhibitions|editions?|series|\d{2,}\+\s*(?:b2b\s+)?(?:shows?|events?|exhibitions?|summits?))\b/i.test(
+      `${scrape.title} ${scrape.metaDescription} ${scrape.bodyText}`
+    );
+
+  // 95 requires ALL 4: legal organizer (non-brand), email, phone, HQ address.
+  // 90 requires at least 3 of those 4.
+  const hasLegalOrg = Boolean(finalOrgName) && finalOrgVerified && !isBrandFallback;
+  const hasHqAddress = Boolean(finalAddress);
+  const completeCount =
+    (hasLegalOrg ? 1 : 0) +
+    (finalEmails.length > 0 ? 1 : 0) +
+    (finalPhones.length > 0 ? 1 : 0) +
+    (hasHqAddress ? 1 : 0);
+
+  let adjustedScore = draft.score;
+  if (isJsShellOrganizer && adjustedScore < 55) adjustedScore = 58;
+  if (isStaleOrganizer && adjustedScore < 65) adjustedScore = 66;
+  if (
+    !isHeuristicMode &&
+    /^Organizer/.test(canonicalType) &&
+    finalOrgVerified &&
+    signals.hasOwnRegistrationProof &&
+    finalEmails.length > 0 &&
+    adjustedScore < 82
+  ) {
+    adjustedScore = Math.max(adjustedScore, isBrandFallback ? 82 : 85);
+  } else if (
+    /^Organizer/.test(canonicalType) &&
+    finalOrgVerified &&
+    finalOrgName &&
+    (signals.hasOwnRegistrationProof || (signals.hasDatedUpcomingEvent && signals.positiveWeight >= 20)) &&
+    adjustedScore < 70
+  ) {
+    adjustedScore = 72;
+  }
+  if (
+    (canonicalType === "Association (also organizes)" || canonicalType === "Government (also organizes)") &&
+    (signals.hasOwnRegistrationProof || signals.hasDatedUpcomingEvent) &&
+    adjustedScore < 70
+  ) {
+    adjustedScore = 72;
+  }
+  if (canonicalType === "Not checked") adjustedScore = 15;
+
+  // Apply unified 95/90/84/82 evidence caps in BOTH modes
+  if (completeCount < 4 && adjustedScore > 90) adjustedScore = 90;
+  if (completeCount < 3 && adjustedScore > 84) adjustedScore = 84;
+  if (isBrandFallback && !finalCity && !finalAddress && adjustedScore > 82) adjustedScore = 82;
+  if (
+    isHeuristicMode &&
+    adjustedScore > 84
+  ) {
+    adjustedScore = 84;
+  }
+  if (
+    !finalOrgName ||
+    (isHeuristicMode && (orgSource === "about" || orgSource === "email_domain"))
+  ) {
+    if (adjustedScore > 84) adjustedScore = 84;
+  }
+  if (finalEmails.length === 0 && finalPhones.length === 0 && !finalCity && adjustedScore > 84) {
+    adjustedScore = 84;
+  }
+
+  let finalScore = capScoreByTypeAndNotes(adjustedScore, canonicalType, draft.notes || "", {
+    hasClearLegalOrganizer: hasLegalOrg && signals.hasDatedUpcomingEvent && !signals.hasOldEditionOnly,
+    hasRecurringOwnB2BEvent:
+      hasRecurringOwnB2BEvent || (signals.hasOwnRegistrationProof && signals.hasDatedUpcomingEvent),
+    hasClientWorkSignals: signals.hasClientWorkSignals && !signals.isStallFabInTitle,
+    isStallOrVenueOnly: canonicalType === "Stall fabrication" || canonicalType === "Venue",
+    isVenuePlusOrganizer,
+    isBrandFallback,
+    hasSingleEventOnly: !(hasMultipleShows && completeCount === 4 && signals.hasOwnRegistrationProof),
+    hasHqCity: Boolean(finalCity && finalCountry),
+    isStaleOnly: isStaleOrganizer,
+    isJsShell: isJsShellOrganizer,
+    isHeuristicMode,
+    siteState: scrape.siteState,
+  });
+
+  if (options.mode === "llm" && !options.quoteVerified && !isVenuePlusOrganizer && finalScore > 80) {
+    finalScore = 80;
+  }
+
+  // 8. Consistent notes enrichment
+  const baseNotes = (draft.notes || "").trim();
+  const leadNotes = buildLeadNotes(
+    scrape,
+    signals,
+    { name: finalOrgName, verified: finalOrgVerified, source: isBrandFallback ? "brand" : orgSource },
+    canonicalType,
+    finalScore
+  );
+  let finalNotes =
+    canonicalType === "Not checked"
+      ? "JS-rendered site / insufficient HTML text; verify manually"
+      : baseNotes && !/^signals:/i.test(baseNotes)
+      ? baseNotes
+      : isJsShellOrganizer
+      ? `${leadNotes ? `${leadNotes}; ` : ""}JS-rendered shell (meta/sitemap evidence only); verify`
+      : leadNotes;
+
+  if (parentHqBlanked && !/parent company, hq not verified/i.test(finalNotes)) {
+    finalNotes = `Parent company, HQ not verified; ${finalNotes}`;
+  }
+  if (secretariatMoved && !/secretariat/i.test(finalNotes)) {
+    finalNotes = `Secretariat: ${secretariatMoved}; ${finalNotes}`;
+  }
+  if (canonicalType === "Government (also organizes)" && !/government organizer/i.test(finalNotes)) {
+    finalNotes = `Government organizer${finalNotes ? `; ${finalNotes}` : ""}`;
+  }
+  if (isBrandFallback && !/brand organizer/i.test(finalNotes)) {
+    finalNotes = `Brand organizer, legal entity not listed${finalNotes ? `; ${finalNotes}` : ""}`;
+  }
+  if (scrape.coOrganizers && scrape.coOrganizers.length > 0 && !/co-?organi/i.test(finalNotes)) {
+    finalNotes = `${finalNotes ? `${finalNotes}; ` : ""}Co-organizers: ${scrape.coOrganizers.slice(0, 2).join(", ")}`;
+  }
+
+  return {
+    companyOrEventName: draft.companyOrEventName,
+    type: canonicalType,
+    eventType: draft.eventType,
+    score: Math.max(0, finalScore),
+    organizerName: finalOrgName,
+    organizerVerified: finalOrgVerified,
+    emails: finalEmails,
+    phones: finalPhones,
+    city: finalCity,
+    state: finalState,
+    country: finalCountry,
+    address: finalAddress,
+    notes: finalNotes.replace(/^;\s*|;\s*$/g, "").slice(0, 240),
   };
 }
 
@@ -1371,201 +1652,48 @@ export async function classifyWebsite(
     const cleanName = parsed.companyOrEventName?.trim() || heuristicBase.companyOrEventName;
     const verified = verifyClaimsAgainstScrape(parsed, scrape);
 
-    // Rule 6: Reject bare domain name as Organizer Name
-    let finalOrgName = verified.organizerName;
-    if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test((finalOrgName || "").trim())) {
-      finalOrgName = "";
-    }
-    let finalOrgVerified = Boolean(finalOrgName) && verified.organizerVerified;
-    let isBrandFallback = false;
-    const allowBrandFallback =
-      signals.hasOwnRegistrationProof ||
-      signals.positiveWeight >= 35 ||
-      (scrape.upcomingEvents && scrape.upcomingEvents.length > 0);
-    if (!finalOrgName && allowBrandFallback) {
-      const brandFallback = resolveOrganizerName(scrape, { allowBrandFallback: true });
-      if (brandFallback.name && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(brandFallback.name.trim())) {
-        finalOrgName = brandFallback.name;
-        finalOrgVerified = brandFallback.verified;
-        isBrandFallback = brandFallback.source === "brand";
-      }
-    }
-
-    // Rule 1: Run canonical type (incl. Government & B2C caps!) AFTER LLM final organizer name is resolved
-    const canonicalType = mapToCanonicalType(rawLlmType, cleanEventType, scrape, signals, finalOrgName);
-
-    // Rule 2: Parent PLC/GmbH HQ guard — never present London/Munich/foreign parent HQ as lead HQ for India events!
-    let finalCity = verified.city;
-    let finalState = verified.state;
-    let finalCountry = verified.country;
-    let finalAddress = verified.address;
-    let parentHqBlanked = false;
-    const isParentEntity = /\b(plc|gmbh|ag|nv|sa)\b/i.test(finalOrgName);
-    const hasIndiaContacts =
-      scrape.emails.some((e) => /\.in$/i.test(e)) ||
-      scrape.phones.some((p) => p.replace(/\s+/g, "").startsWith("+91")) ||
-      /\.in$/i.test(getRootDomain(scrape.finalDomain || scrape.domain));
-    const eventIsIndia =
-      (scrape.eventCountry || "").toLowerCase() === "india" ||
-      /\bindia\b/i.test(`${scrape.title} ${scrape.metaDescription} ${scrape.bodyText.slice(0, 1200)}`);
-    if (
-      isParentEntity &&
-      hasIndiaContacts &&
-      eventIsIndia &&
-      finalCountry &&
-      finalCountry.toLowerCase() !== "india"
-    ) {
-      finalCity = "";
-      finalState = "";
-      finalCountry = "";
-      finalAddress = "";
-      parentHqBlanked = true;
-    }
-
-    // Rule 6: Never leave state equal to country
-    if (finalState && finalCountry && finalState.trim().toLowerCase() === finalCountry.trim().toLowerCase()) {
-      finalState = "";
-    }
-
-    // Rule 1: If Government type chosen, never keep a private secretariat/agency company as Organizer Name
-    let secretariatMoved = "";
-    if (
-      canonicalType === "Government (also organizes)" &&
-      /\b(communications|sci-?tech|agency|secretariat|events?\s+pvt|media\s+pvt)\b/i.test(finalOrgName)
-    ) {
-      secretariatMoved = finalOrgName;
-      const govMatch = `${scrape.title} ${scrape.footerText} ${scrape.bodyText}`.match(
-        /\b((?:Department|Ministry|Government|Govt\.?)\s+of\s+[A-Z][A-Za-z\s&]{2,55}?)(?=\s*(?:\||,|\.|©|\n|$))/
-      );
-      finalOrgName = govMatch ? govMatch[1].trim() : "";
-      finalOrgVerified = Boolean(finalOrgName);
-    }
-
     const evidenceQuote = (parsed.evidenceQuote || "").trim().slice(0, 220);
     const quoteVerified = evidenceQuote ? verifyQuoteInSource(evidenceQuote, scrape) : false;
 
-    const isSparseJsShell = scrape.bodyText.length < 180;
-    const hasMetaOrganizerProof = /\b(expo|exhibition|trade\s+show|trade\s+fair|summit|b2b\s+conference|confex)\b/i.test(
-      `${scrape.title} ${scrape.ogSiteName} ${scrape.metaDescription} ${scrape.headingsText}`
-    );
-    const isJsShellOrganizer = isSparseJsShell && hasMetaOrganizerProof;
-    const isStaleOrganizer = signals.hasOldEditionOnly && /Organizer|Association/.test(canonicalType);
-    const isVenuePlusOrganizer = canonicalType === "Venue + Organizer";
-    const hasRecurringOwnB2BEvent =
-      signals.hasOwnRegistrationProof && signals.hasDatedUpcomingEvent && finalOrgVerified;
-    const hasMultipleShows =
-      (scrape.upcomingEvents && scrape.upcomingEvents.length >= 2) ||
-      /\b(multi|portfolio|flagship|our\s+shows|upcoming\s+exhibitions|editions?|series|\d{2,}\+\s*(?:b2b\s+)?(?:shows?|events?|exhibitions?|summits?))\b/i.test(
-        `${scrape.title} ${scrape.metaDescription} ${scrape.bodyText}`
-      );
-
-    // Rule 7: Complete evidence gating (95 needs 4/4, 90 needs >=3/4, no email+phone+hq caps at 84)
-    const completeCount =
-      (finalOrgName ? 1 : 0) +
-      (scrape.emails.length > 0 ? 1 : 0) +
-      (scrape.phones.length > 0 ? 1 : 0) +
-      (finalAddress || (finalCity && finalCountry) ? 1 : 0);
-
-    // Prevent under-scoring clear B2B organizers just because LLM wrote "Company" / low score
-    let adjustedScore = parsed.score;
-    if (
-      /^Organizer/.test(canonicalType) &&
-      finalOrgVerified &&
-      signals.hasOwnRegistrationProof &&
-      scrape.emails.length > 0 &&
-      adjustedScore < 82
-    ) {
-      adjustedScore = Math.max(adjustedScore, isBrandFallback ? 82 : 85);
-    } else if (
-      /^Organizer/.test(canonicalType) &&
-      finalOrgVerified &&
-      (signals.hasOwnRegistrationProof || signals.hasDatedUpcomingEvent) &&
-      adjustedScore < 70
-    ) {
-      adjustedScore = 72;
-    }
-    if (
-      (canonicalType === "Association (also organizes)" || canonicalType === "Government (also organizes)") &&
-      (signals.hasOwnRegistrationProof || signals.hasDatedUpcomingEvent) &&
-      adjustedScore < 70
-    ) {
-      adjustedScore = 72;
-    }
-    if (canonicalType === "Not checked") adjustedScore = 15;
-    if (completeCount < 4 && adjustedScore > 90) adjustedScore = 90;
-    if (completeCount < 3 && adjustedScore > 84) adjustedScore = 84;
-    if (scrape.emails.length === 0 && scrape.phones.length === 0 && !finalCity && adjustedScore > 84) {
-      adjustedScore = 84;
-    }
-
-    let finalScore = capScoreByTypeAndNotes(adjustedScore, canonicalType, parsed.notes || "", {
-      hasClearLegalOrganizer:
-        finalOrgVerified && signals.hasDatedUpcomingEvent && !signals.hasOldEditionOnly,
-      hasRecurringOwnB2BEvent: hasRecurringOwnB2BEvent || (signals.hasOwnRegistrationProof && signals.hasDatedUpcomingEvent),
-      hasClientWorkSignals: signals.hasClientWorkSignals && !signals.isStallFabInTitle,
-      isStallOrVenueOnly: canonicalType === "Stall fabrication" || canonicalType === "Venue",
-      isVenuePlusOrganizer,
-      isBrandFallback,
-      hasSingleEventOnly: !(hasMultipleShows && completeCount === 4 && signals.hasOwnRegistrationProof),
-      hasHqCity: Boolean(finalCity && finalCountry),
-      isStaleOnly: isStaleOrganizer,
-      isJsShell: isJsShellOrganizer,
-      isHeuristicMode: false,
-      siteState: scrape.siteState,
-    });
-
-    // Slight downgrade when evidence quote couldn't be verified verbatim (never drop Venue+Organizer below floor)
-    if (!quoteVerified && !isVenuePlusOrganizer && finalScore > 80) {
-      finalScore = 80;
-    }
-
-    const baseNotes = (parsed.notes || "").trim();
-    const fallbackNote = buildLeadNotes(
+    const finalized = finalizeClassifiedRow(
+      {
+        companyOrEventName: cleanName,
+        rawType: rawLlmType,
+        eventType: cleanEventType,
+        score: parsed.score,
+        organizerName: verified.organizerName,
+        organizerVerified: verified.organizerVerified,
+        isBrandFallback: false,
+        city: verified.city,
+        state: verified.state,
+        country: verified.country,
+        address: verified.address,
+        notes: (parsed.notes || "").trim(),
+      },
       scrape,
       signals,
-      { name: finalOrgName, verified: finalOrgVerified, source: isBrandFallback ? "brand" : undefined },
-      canonicalType,
-      finalScore
+      { mode: "llm", quoteVerified }
     );
-    let finalNotes = baseNotes && !/^signals:/i.test(baseNotes) ? baseNotes : fallbackNote;
-    if (parentHqBlanked && !/parent company, hq not verified/i.test(finalNotes)) {
-      finalNotes = `Parent company, HQ not verified; ${finalNotes}`;
-    }
-    if (secretariatMoved && !/secretariat/i.test(finalNotes)) {
-      finalNotes = `Secretariat: ${secretariatMoved}; ${finalNotes}`;
-    }
-    if (canonicalType === "Government (also organizes)" && !/government organizer/i.test(finalNotes)) {
-      finalNotes = `Government organizer; ${finalNotes}`;
-    }
-    if (isBrandFallback && !/brand organizer/i.test(finalNotes)) {
-      finalNotes = `Brand organizer, legal entity not listed; ${finalNotes}`;
-    }
-    if (scrape.coOrganizers && scrape.coOrganizers.length > 0 && !/co-?organi/i.test(finalNotes)) {
-      finalNotes = `${finalNotes}; Co-organizers: ${scrape.coOrganizers.slice(0, 2).join(", ")}`;
-    }
-    if (canonicalType === "Not checked") {
-      finalNotes = "JS-rendered site / insufficient HTML text; verify manually";
-    }
 
     return {
       ...heuristicBase,
       id: baseId,
-      companyOrEventName: cleanName,
-      type: canonicalType,
-      eventType: cleanEventType,
-      score: finalScore,
-      organizerName: finalOrgName,
-      organizerVerified: finalOrgVerified,
-      emails: scrape.emails, // NEVER accept LLM-invented emails!
-      phones: scrape.phones, // NEVER accept LLM-invented phones!
-      city: finalCity,
-      state: finalState,
-      country: finalCountry,
-      address: finalAddress,
-      hqCity: finalCity,
-      hqState: finalState,
-      hqCountry: finalCountry,
-      notes: finalNotes.slice(0, 240),
+      companyOrEventName: finalized.companyOrEventName,
+      type: finalized.type,
+      eventType: finalized.eventType,
+      score: finalized.score,
+      organizerName: finalized.organizerName,
+      organizerVerified: finalized.organizerVerified,
+      emails: finalized.emails, // NEVER accept LLM-invented emails!
+      phones: finalized.phones, // NEVER accept LLM-invented phones!
+      city: finalized.city,
+      state: finalized.state,
+      country: finalized.country,
+      address: finalized.address,
+      hqCity: finalized.city,
+      hqState: finalized.state,
+      hqCountry: finalized.country,
+      notes: finalized.notes,
       evidenceQuote: evidenceQuote || undefined,
       quoteVerified,
       unverifiedClaims: verified.unverifiedClaims.length > 0 ? verified.unverifiedClaims : undefined,

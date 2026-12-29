@@ -58,7 +58,7 @@ export function getRootDomain(hostnameOrUrl: string): string {
   if (parts.length <= 2) return host;
 
   // Handle common second-level TLDs
-  const sldSet = new Set(["co", "com", "org", "net", "gov", "ac", "edu"]);
+  const sldSet = new Set(["co", "com", "org", "net", "gov", "nic", "ac", "edu"]);
   const secondLast = parts[parts.length - 2];
   if (sldSet.has(secondLast) && parts.length >= 3) {
     return parts.slice(-3).join(".");

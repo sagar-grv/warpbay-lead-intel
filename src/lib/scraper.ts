@@ -294,7 +294,7 @@ export function cleanEmail(raw: string): string | null {
   return email;
 }
 
-const LOW_PRIORITY_INBOX_RE =
+export const LOW_PRIORITY_INBOX_RE =
   /^(privacy|itsupport|it-support|it\.support|webmaster|careers?|hr|jobs?|abuse|postmaster|dpo|legal|noreply|no-reply|directory)@/i;
 
 const PREFERRED_ORGANIZER_INBOX_RE =
@@ -784,6 +784,12 @@ export function cleanLegalEntityName(raw: string): string {
     cleaned = afterNoise[1].trim();
   }
 
+  // Trim trailing location prose after legal suffix (e.g. "Beta Expos Pvt. Ltd. in Mumbai" -> "Beta Expos Pvt. Ltd.")
+  cleaned = cleaned.replace(
+    /(\b(?:Pvt\.?\s*Ltd\.?|Private\s+Limited|Ltd\.?|Limited|LLP|Inc\.?|GmbH|PLC))\s+(?:in|at|from|on|during)\s+[A-Z][A-Za-z\s,&.-]{2,}$/i,
+    "$1"
+  );
+
   cleaned = cleaned
     .replace(/^[\s.,|•–—:-]+/g, "")
     .replace(/[\s,|•–—:-]+$/g, "")
@@ -800,6 +806,18 @@ export function cleanLegalEntityName(raw: string): string {
   return cleaned;
 }
 
+const ORG_CAPTURE_STOP_PREFIX_RE =
+  /^(?:our|the|your|this|that|these|those|all|any|some|each|every|exhibitors?|visitors?|delegates?|sponsors?|partners?|attendees?|buyers?|sellers?|leading|premier|largest|top|best|industry|world|global|national|international|regional|local|new|next|first|upcoming|annual|monthly|biennial|a|an|in|on|at|for|to|of|by|with|from|as)\b/i;
+
+function isValidCapturedOrganizerStart(raw: string): boolean {
+  const trimmed = (raw || "").replace(/^[\s:–—-]+/, "").trim();
+  if (!trimmed || trimmed.length < 2) return false;
+  // Must start with an uppercase ASCII letter or known acronym (never lowercase descriptive phrases!)
+  if (!/^[A-Z]/.test(trimmed)) return false;
+  if (ORG_CAPTURE_STOP_PREFIX_RE.test(trimmed)) return false;
+  return true;
+}
+
 export function extractOrganizerBlocks(text: string): {
   explicitOrganizer: string;
   explicitRaw: string;
@@ -812,9 +830,10 @@ export function extractOrganizerBlocks(text: string): {
   const legalEntities: string[] = [];
 
   const orgPatterns = [
-    /(?<!\bco-|\bco\s|\bjointly\s+)(?:organi[sz]ed\s+by|managed\s+by|presented\s+by|hosted\s+by|brought\s+to\s+you\s+by|a\s+flagship\s+(?:event|expo|show)\s+of)\s*[:\-–—]?\s*([A-Z][A-Za-z0-9&.,'’\s()\/-]{2,140}?)(?=\s*(?:\||•|,\s*(?:supported|powered|all\s+rights|©|address|tel|phone|email|fax|at\s+)|$|\n)|(?<!\b(?:Pvt|Ltd|Inc|Co|Corp|No|St|Dr|Mr|Ms))\.(?=\s|$))/i,
+    /(?<!\bco-|\bco\s|\bjointly\s+)(?:organi[sz]ed\s+by|managed\s+by|presented\s+by|hosted\s+by|brought\s+to\s+you\s+by|a\s+flagship\s+(?:event|expo|show)\s+of)\s*[:\-–—]?\s*([A-Za-z][A-Za-z0-9&.,'’\s()\/-]{2,140}?)(?=\s*(?:\||•|,\s*(?:supported|powered|all\s+rights|©|address|tel|phone|email|fax|at\s+)|$|\n)|(?<!\b(?:Pvt|Ltd|Inc|Co|Corp|No|St|Dr|Mr|Ms))\.(?=\s|$))/gi,
   ];
   const pushCo = (raw: string) => {
+    if (!isValidCapturedOrganizerStart(raw)) return;
     const cleaned = cleanLegalEntityName(raw);
     if (
       cleaned &&
@@ -849,38 +868,46 @@ export function extractOrganizerBlocks(text: string): {
     return out;
   };
   for (const re of orgPatterns) {
-    const match = text.match(re);
-    if (match && match[1]) {
-      explicitRaw = match[0].trim().slice(0, 140);
-      const parts = splitJointEntities(match[1], false);
-      if (parts.length > 0) {
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(text)) !== null) {
+      const candidate = match[1];
+      if (!candidate || !isValidCapturedOrganizerStart(candidate)) continue;
+      const parts = splitJointEntities(candidate, false);
+      if (parts.length > 0 && isValidCapturedOrganizerStart(parts[0])) {
         const primary = cleanLegalEntityName(parts[0]);
         if (primary) {
+          explicitRaw = match[0].trim().slice(0, 140);
           explicitOrganizer = primary;
           for (const extra of parts.slice(1)) pushCo(extra);
           break;
         }
       }
     }
+    if (explicitOrganizer) break;
   }
 
-  const coMatch = text.match(
-    /(?:co-?organi[sz]ed\s+by|jointly\s+organi[sz]ed\s+by|in\s+association\s+with)\s*[:\-–—]?\s*([A-Z][A-Za-z0-9&.,'’\s()\/-]{2,140}?)(?=\s*(?:\||•|©|$|\n)|(?<!\b(?:Pvt|Ltd|Inc|Co|Corp|No|St|Dr|Mr|Ms))\.(?=\s|$))/i
-  );
-  if (coMatch && coMatch[1]) {
+  const coRe =
+    /(?:co-?organi[sz]ed\s+by|jointly\s+organi[sz]ed\s+by|in\s+association\s+with)\s*[:\-–—]?\s*([A-Za-z][A-Za-z0-9&.,'’\s()\/-]{2,140}?)(?=\s*(?:\||•|©|$|\n)|(?<!\b(?:Pvt|Ltd|Inc|Co|Corp|No|St|Dr|Mr|Ms))\.(?=\s|$))/gi;
+  let coMatch: RegExpExecArray | null;
+  while ((coMatch = coRe.exec(text)) !== null) {
+    if (!coMatch[1] || !isValidCapturedOrganizerStart(coMatch[1])) continue;
     const isJoint = /jointly|co-?organi/i.test(coMatch[0]);
     const parts = splitJointEntities(coMatch[1], isJoint);
-    if (!explicitOrganizer && parts.length > 1) {
-      explicitOrganizer = cleanLegalEntityName(parts[0]);
-      explicitRaw = coMatch[0].trim().slice(0, 140);
-      for (const extra of parts.slice(1)) pushCo(extra);
+    if (!explicitOrganizer && parts.length > 1 && isValidCapturedOrganizerStart(parts[0])) {
+      const cleanedFirst = cleanLegalEntityName(parts[0]);
+      if (cleanedFirst) {
+        explicitOrganizer = cleanedFirst;
+        explicitRaw = coMatch[0].trim().slice(0, 140);
+        for (const extra of parts.slice(1)) pushCo(extra);
+        break;
+      }
     } else {
       for (const part of parts) pushCo(part);
     }
   }
 
   const legalRe =
-    /\b([A-Z][A-Za-z0-9&.'’\s-]{2,70}\s+(?:Pvt\.?\s*Ltd\.?|Private\s+Limited|Ltd\.?|Limited|LLP|Inc\.?|GmbH|Association|Council|Federation|Confederation|Foundation|Forum|Society|Chamber))\b/g;
+    /\b([A-Z][A-Za-z0-9&.'’\s-]{2,70}\s+(?:Pvt\.?\s*Ltd\.?|Private\s+Limited|Ltd\.?|Limited|LLP|Inc\.?|GmbH|PLC|Association|Council|Federation|Confederation|Foundation|Forum|Society|Chamber))\b/g;
   let lm: RegExpExecArray | null;
   while ((lm = legalRe.exec(text)) !== null) {
     const entity = cleanLegalEntityName(lm[1]);
@@ -1299,12 +1326,12 @@ function rankAndCapEmails(
   const orgTokens = organizerName
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .filter((t) => t.length >= 3 && !/^(pvt|ltd|private|limited|llp|inc|group|events|india|global|the|and)$/.test(t));
+    .filter((t) => t.length >= 3 && !/^(pvt|ltd|private|limited|llp|inc|plc|gmbh|group|events|india|global|the|and|gov|nic|com|org|net|edu|mail|email)$/.test(t));
   const unique = Array.from(new Set(emails.map((e) => e.toLowerCase())));
   const classifyDomain = (em: string) => {
     const dom = getRootDomain(em);
     const isFree = FREE_EMAIL_DOMAINS.has(dom) || UNRELATED_FREE_EMAIL_DOMAINS.has(dom);
-    const isGovThirdParty = /\.(gov|nic)\.[a-z]{2}$/i.test(dom) && dom !== siteRoot;
+    const isGovThirdParty = /(?:^|\.)(gov|nic)\.[a-z]{2}$/i.test(dom) && dom !== siteRoot;
     const matchesOrg = !isFree && orgTokens.some((t) => dom.includes(t));
     const matchesSite = !isFree && dom === siteRoot;
     const isLowPriority = LOW_PRIORITY_INBOX_RE.test(em);
@@ -1315,14 +1342,15 @@ function rankAndCapEmails(
   const nonUtilityEmails = unique.filter((em) => !classifyDomain(em).isLowPriority);
   let filtered = nonUtilityEmails.length > 0 ? nonUtilityEmails : unique;
 
-  // Rule 3: If ALL emails are third-party .gov/.nic domains (none matching site/org) and 3+ exist -> directory dump, drop ALL!
+  // Rule 3: If 3+ third-party .gov/.nic emails exist and NONE match site/org domain -> directory dump; drop them even if 1 non-gov email exists
   const anyMatchesSiteOrOrg = filtered.some((em) => {
     const d = classifyDomain(em);
     return !d.isFree && (d.matchesOrg || d.matchesSite);
   });
   const thirdPartyGovCount = filtered.filter((em) => classifyDomain(em).isGovThirdParty).length;
-  if (!anyMatchesSiteOrOrg && filtered.length >= 3 && thirdPartyGovCount === filtered.length) {
-    return [];
+  if (!anyMatchesSiteOrOrg && thirdPartyGovCount >= 3) {
+    filtered = filtered.filter((em) => !classifyDomain(em).isGovThirdParty);
+    if (filtered.length === 0) return [];
   }
 
   const primaryAny = filtered.filter((em) => {
@@ -1933,7 +1961,7 @@ export function parseScrapeFromHtml(
   } else if (explicitOrganizer) {
     organizerCandidate = explicitOrganizer;
     organizerEvidenceSource = "explicit";
-  } else if (footerLegalClean && /\b(pvt|ltd|limited|llp|inc|gmbh|council|association|federation|confederation|forum|society|foundation|chamber)\b/i.test(footerLegalClean)) {
+  } else if (footerLegalClean && /\b(pvt|ltd|limited|llp|inc|gmbh|plc|council|association|federation|confederation|forum|society|foundation|chamber)\b/i.test(footerLegalClean)) {
     organizerCandidate = footerLegalClean;
     organizerEvidenceSource = "footer_legal";
   } else if (assocHouseEntity) {
@@ -1945,7 +1973,7 @@ export function parseScrapeFromHtml(
   } else if (aboutLegalName) {
     organizerCandidate = cleanLegalEntityName(aboutLegalName);
     organizerEvidenceSource = organizerCandidate ? "about" : "";
-  } else if (copyrightClean && /\b(pvt|ltd|limited|llp|inc|gmbh|council|association|federation|confederation|forum|society|foundation|chamber)\b/i.test(copyrightClean)) {
+  } else if (copyrightClean && /\b(pvt|ltd|limited|llp|inc|gmbh|plc|council|association|federation|confederation|forum|society|foundation|chamber)\b/i.test(copyrightClean)) {
     organizerCandidate = copyrightClean;
     organizerEvidenceSource = "footer_legal";
   } else if (mismatchedDomains.size > 0) {
@@ -1954,12 +1982,42 @@ export function parseScrapeFromHtml(
     organizerEvidenceSource = "email_domain";
   }
 
-  const finalFooterEmails = rankAndCapEmails(footerEmailsList, emailSources, siteRoot, organizerCandidate, 4);
-  const finalEmails = rankAndCapEmails(allEmails, emailSources, siteRoot, organizerCandidate, 4);
-  // Rule 3: If all emails were dropped as a third-party .gov/.nic directory dump, drop matching unowned phones too
-  const droppedAsGovDirectory = allEmails.length >= 3 && finalEmails.length === 0 &&
-    allEmails.every((e) => /\.(gov|nic)\.[a-z]{2}$/i.test(getRootDomain(e)) && getRootDomain(e) !== siteRoot);
+  // Rule 3: If 3+ third-party .gov/.nic emails exist and none match site/org domain, drop matching unowned directory phones too
+  const orgTokensForDir =
+    organizerEvidenceSource === "email_domain"
+      ? []
+      : (organizerCandidate || "")
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((t) => t.length >= 3 && !/^(pvt|ltd|private|limited|llp|inc|plc|gmbh|group|events|india|global|the|and|gov|nic|com|org|net|edu|mail|email)$/.test(t));
+  const thirdPartyGovAll = allEmails.filter((e) => {
+    const d = getRootDomain(e);
+    return /(?:^|\.)(gov|nic)\.[a-z]{2}$/i.test(d) && d !== siteRoot;
+  });
+  const anyAllMatchesSiteOrOrg = allEmails.some((e) => {
+    const d = getRootDomain(e);
+    if (FREE_EMAIL_DOMAINS.has(d) || UNRELATED_FREE_EMAIL_DOMAINS.has(d)) return false;
+    return d === siteRoot || orgTokensForDir.some((t) => d.includes(t));
+  });
+  const droppedAsGovDirectory = thirdPartyGovAll.length >= 3 && !anyAllMatchesSiteOrOrg;
+  if (droppedAsGovDirectory && organizerEvidenceSource === "email_domain" && /(?:^|\.)(gov|nic)\.[a-z]{2}$/i.test(organizerCandidate)) {
+    organizerCandidate = "";
+    organizerEvidenceSource = "";
+  }
+  const rawFooterEmails = rankAndCapEmails(footerEmailsList, emailSources, siteRoot, organizerCandidate, 4);
+  const rawFinalEmails = rankAndCapEmails(allEmails, emailSources, siteRoot, organizerCandidate, 4);
+  const finalEmails = droppedAsGovDirectory
+    ? rawFinalEmails.filter((e) => !(/(?:^|\.)(gov|nic)\.[a-z]{2}$/i.test(getRootDomain(e)) && getRootDomain(e) !== siteRoot))
+    : rawFinalEmails;
+  const finalFooterEmails = droppedAsGovDirectory
+    ? rawFooterEmails.filter((e) => !(/(?:^|\.)(gov|nic)\.[a-z]{2}$/i.test(getRootDomain(e)) && getRootDomain(e) !== siteRoot))
+    : rawFooterEmails;
   const finalPhones = droppedAsGovDirectory ? [] : rankAndCapPhones(allPhones, phoneSources, hqCountry, 4);
+  if (droppedAsGovDirectory) {
+    for (const d of Array.from(mismatchedDomains)) {
+      if (/(?:^|\.)(gov|nic)\.[a-z]{2}$/i.test(d)) mismatchedDomains.delete(d);
+    }
+  }
 
   // Rule 6: Never leave state equal to country
   const cleanHqState =

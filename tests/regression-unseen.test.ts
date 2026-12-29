@@ -9,6 +9,7 @@ import {
 import {
   cleanEmail,
   cleanLegalEntityName,
+  extractOrganizerBlocks,
   fetchWithVariantFallback,
   parseScrapeFromHtml,
   sanitizeAddress,
@@ -320,5 +321,103 @@ describe("unseen-batch generic patterns", () => {
       fetchUrl: async () => { throw new Error("unreachable"); },
     });
     assert.equal(bothMiss.siteStateOverride, "dead");
+  });
+
+  it("11. heuristic mode blanks foreign parent PLC HQ for India events with India contacts", async () => {
+    const html = `<html><head><title>India Tech Trade Show 2027</title></head><body>
+      <p>Annual B2B expo in India. Book your stall, exhibitor registration, visitor registration open.</p>
+      <footer>
+        <p>GlobalEvents PLC | Headquarters: 100 High Street, London, UK</p>
+        <p>info@indiatechshow.in | +91 22 4000 5000</p>
+      </footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://indiatechshow.in", "https://indiatechshow.in", 200, html);
+    const row = await classifyWebsite(scrape, { provider: "heuristic" });
+    assert.equal(row.city, "");
+    assert.equal(row.state, "");
+    assert.equal(row.country, "");
+    assert.equal(row.address, "");
+    assert.match(row.notes, /Parent company, HQ not verified/i);
+  });
+
+  it("12. caps heuristic score strictly at 84 even with 4/4 evidence fields and brand-only no-HQ at 82", async () => {
+    const html = `<html><head><title>SummitAlpha B2B Expo 2027</title></head><body>
+      <p>Flagship B2B trade show series with 25+ shows. Book your stall, exhibitor registration, visitor registration, floor plan, upcoming exhibitions.</p>
+      <footer>
+        <p>Organised by SummitAlpha Events Pvt. Ltd. | Registered Office: 12 Business Tower, Mumbai 400051, Maharashtra, India</p>
+        <p>info@summitalpha.example | +91 22 6123 4567</p>
+      </footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://summitalpha.example", "https://summitalpha.example", 200, html);
+    const row = await classifyWebsite(scrape, { provider: "heuristic" });
+    assert.ok(row.score <= 84, `Expected heuristic score <=84, got ${row.score}`);
+
+    const brandOnlyNoHq = parseScrapeFromHtml(
+      "https://soloexpo.example",
+      "https://soloexpo.example",
+      200,
+      `<html><head><title>SoloExpo</title></head><body>
+        <p>B2B trade show 2027. Book your stall. Exhibitor registration open.</p>
+        <footer><p>info@soloexpo.example</p></footer>
+      </body></html>`
+    );
+    const brandRow = await classifyWebsite(brandOnlyNoHq, { provider: "heuristic" });
+    assert.ok(brandRow.score <= 82, `Expected brand-only no-HQ score <=82, got ${brandRow.score}`);
+  });
+
+  it("13. rejects lowercase/stopword organizer captures after hosted by / organized by / presented by", () => {
+    const bad1 = extractOrganizerBlocks("An evening hosted by our exhibitors across brewing and craft sectors.");
+    assert.equal(bad1.explicitOrganizer, "");
+
+    const bad2 = extractOrganizerBlocks("Presented by the leading industry voice | Organized by your partners in growth.");
+    assert.equal(bad2.explicitOrganizer, "");
+
+    const badThenGood = extractOrganizerBlocks(
+      "Hosted by visitors and delegates from 40 countries. Organised by Beta Expos Pvt. Ltd. in Mumbai."
+    );
+    assert.equal(badThenGood.explicitOrganizer, "Beta Expos Pvt. Ltd.");
+  });
+
+  it("14. drops 3+ third-party .gov/.nic directory emails & phones even when 1 non-gov email exists", () => {
+    const dirHtml = `<html><head><title>Trade Council 2027</title></head><body>
+      <p>dcdi-north@alpha.gov.in | dcdi-south@beta.gov.in | dcdi-east@gamma.nic.in | info@partner.example</p>
+      <p>+91 11 2222 3333 | +91 22 4444 5555</p>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://sample-council.org", "https://sample-council.org", 200, dirHtml);
+    assert.ok(!scrape.emails.some((e) => /\.(gov|nic)\.[a-z]{2}$/i.test(e)));
+    assert.deepEqual(scrape.phones, []);
+  });
+
+  it("15. caps government book fair at 55 even when book fair is only in body text", async () => {
+    const govBook = parseScrapeFromHtml(
+      "https://readingtrust.gov.in",
+      "https://readingtrust.gov.in",
+      200,
+      `<html><head><title>Annual National Trust Event 2027</title></head><body>
+        <p>Welcome to our world-famous book fair celebrating publishers and readers. Stall booking and exhibitor registration open.</p>
+        <footer><p>Ministry of Education | info@readingtrust.gov.in | +91 11 2333 4444</p></footer>
+      </body></html>`
+    );
+    const row = await classifyWebsite(govBook, { provider: "heuristic" });
+    assert.equal(row.type, "B2C expo");
+    assert.ok(row.score <= 55, `Expected <=55 for government book fair, got ${row.score}`);
+  });
+
+  it("16. maps Export Promotion Council to Association (also organizes) capped at 84", async () => {
+    const epc = parseScrapeFromHtml(
+      "https://sample-epc.org",
+      "https://sample-epc.org",
+      200,
+      `<html><head><title>Sample Trade Show 2027</title></head><body>
+        <p>Flagship B2B expo and trade show. Book your stall, exhibitor registration, visitor registration, floor plan open.</p>
+        <footer>
+          <p>Organised by Sample Export Promotion Council | Address: 10 Trade Tower, Mumbai 400051, India</p>
+          <p>info@sample-epc.org | +91 22 4222 8888</p>
+        </footer>
+      </body></html>`
+    );
+    const row = await classifyWebsite(epc, { provider: "heuristic" });
+    assert.equal(row.type, "Association (also organizes)");
+    assert.ok(row.score >= 70 && row.score <= 84, `Expected 70-84 for Export Promotion Council, got ${row.score}`);
   });
 });

@@ -65,7 +65,7 @@ describe("generic live-validation regressions", () => {
     const sig = detectSignals(scrape);
     assert.equal(sig.hasClientWorkSignals, false);
     const row = await classifyWebsite(scrape, { provider: "heuristic" });
-    assert.ok(row.score >= 85, `Expected >=85, got ${row.score}`);
+    assert.ok(row.score >= 80 && row.score <= 84, `Expected 80-84 in heuristic mode, got ${row.score}`);
     assert.equal(row.type, "Organizer (B2B expo)");
   });
 
@@ -164,7 +164,7 @@ describe("generic live-validation regressions", () => {
     assert.equal(brand.name, "MegaConf");
     const row = await classifyWebsite(scrape, { provider: "heuristic" });
     assert.equal(row.organizerName, "MegaConf");
-    assert.ok(row.score <= 88, `Expected <=88 for brand fallback, got ${row.score}`);
+    assert.ok(row.score <= 84, `Expected <=84 for heuristic brand fallback, got ${row.score}`);
     assert.match(row.notes, /Brand organizer, legal entity not listed/i);
   });
 
@@ -365,7 +365,7 @@ describe("generic live-validation regressions", () => {
     assert.equal(cleanLegalEntityName("Widget Contact Us Login Forum"), "");
   });
 
-  it("strips brand tagline after dash and enforces heuristic <=92 & Association <=84 caps", async () => {
+  it("strips brand tagline after dash and enforces heuristic <=84 & Association <=84 caps", async () => {
     const scrape = parseScrapeFromHtml(
       "https://megashow.example",
       "https://megashow.example",
@@ -378,7 +378,7 @@ describe("generic live-validation regressions", () => {
     const brand = resolveOrganizerName(scrape, { allowBrandFallback: true });
     assert.equal(brand.name, "MegaShow");
 
-    assert.equal(capScoreByTypeAndNotes(95, "Organizer (trade show)", "", { isHeuristicMode: true }), 92);
+    assert.equal(capScoreByTypeAndNotes(95, "Organizer (trade show)", "", { isHeuristicMode: true }), 84);
     assert.equal(capScoreByTypeAndNotes(95, "Association (also organizes)", "", { isHeuristicMode: false }), 84);
   });
 
