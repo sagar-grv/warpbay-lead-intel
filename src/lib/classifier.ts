@@ -648,6 +648,7 @@ export async function classifyWebsite(
   // flagship organizers (e.g. IMTEX, ACREX, Smart Cities India, India MedTech Expo) aren't buried at score 5!
   const isUnreadableCandidate =
     !(scrape.error || "").includes("DNS not found") &&
+    !(scrape.error || "").startsWith("Blocked private") &&
     (scrape.siteState === "blocked" ||
       scrape.siteState === "timeout" ||
       scrape.siteState === "dead");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { capScoreByTypeAndNotes, detectSignals, verifyQuoteInSource } from "@/lib/classifier";
+import { capScoreByTypeAndNotes, classifyWebsite, detectSignals, verifyQuoteInSource } from "@/lib/classifier";
 import type { ScrapeResult } from "@/lib/types";
 
 function makeScrape(overrides: Partial<ScrapeResult> = {}): ScrapeResult {
@@ -77,5 +77,19 @@ describe("classifier guardrails", () => {
     const sig = detectSignals(scrape);
     assert.equal(sig.negativeSignals.length, 0);
     assert.ok(sig.positiveWeight >= 40);
+  });
+
+  it("never calls AI rescue on SSRF-blocked private or metadata URLs", async () => {
+    const scrape = makeScrape({
+      inputUrl: "http://169.254.169.254/latest/meta-data/",
+      domain: "169.254.169.254",
+      siteState: "blocked",
+      httpStatus: null,
+      reachable: false,
+      error: "Blocked private or local address",
+    });
+    const row = await classifyWebsite(scrape, { provider: "auto", geminiApiKey: "fake-key" });
+    assert.equal(row.providerUsed, "heuristic");
+    assert.equal(row.status, "blocked");
   });
 });

@@ -25,6 +25,15 @@ export function SettingsModal({ open, onClose, config, onSave, envKeys }: Settin
     }
   }, [open, config]);
 
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   async function handleTest(provider: "gemini" | "groq" | "nvidia" | "openrouter") {
@@ -79,9 +88,14 @@ export function SettingsModal({ open, onClose, config, onSave, envKeys }: Settin
   }
 
   return (
-    <div className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
-      <div className="glass-panel animate-modal-in w-full max-w-xl rounded-2xl border border-white/15 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
+    <div
+      className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="glass-panel animate-modal-in flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl border border-white/15 shadow-2xl">
+        <div className="flex shrink-0 items-center justify-between border-b border-border-subtle px-5 py-4">
           <div className="flex items-center gap-2.5">
             <KeyRound className="h-4 w-4 text-accent" />
             <h2 className="text-sm font-semibold text-ink">Free LLM & Provider Settings</h2>
@@ -95,7 +109,7 @@ export function SettingsModal({ open, onClose, config, onSave, envKeys }: Settin
           </button>
         </div>
 
-        <div className="space-y-5 p-5">
+        <div className="flex-1 space-y-5 overflow-y-auto p-5">
           <div className="rounded-lg border border-sky-500/20 bg-sky-500/5 px-3.5 py-2.5 text-xs text-ink-muted">
             <div className="flex items-start gap-2">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
@@ -369,7 +383,7 @@ export function SettingsModal({ open, onClose, config, onSave, envKeys }: Settin
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-border-subtle px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border-subtle px-5 py-3.5">
           <button
             onClick={onClose}
             className="rounded-lg px-3.5 py-2 text-xs font-medium text-ink-muted transition hover:bg-surface-elevated hover:text-ink"
