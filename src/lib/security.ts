@@ -42,7 +42,7 @@ export function signToken(payload: Record<string, unknown>, secret?: string | nu
   return `${encoded}.${sig}`;
 }
 
-export function verifyToken<T extends Record<string, unknown>>(
+export function verifyToken<T extends object>(
   token: string | undefined,
   secret?: string | null
 ): T | null {
