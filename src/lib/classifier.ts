@@ -30,7 +30,7 @@ import type { AnalyzedRow, CanonicalType, LLMConfig, NegativeSignalHit, ScrapeRe
 import { getRootDomain } from "./url-utils";
 
 // Independent concurrency gates per provider so Gemini never waits behind Groq
-const groqGate = pLimit(2);
+const groqGate = pLimit(1);
 const geminiGate = pLimit(3);
 const otherGate = pLimit(2);
 let autoTurnCounter = 0;
@@ -159,19 +159,24 @@ export function mapToCanonicalType(
     ) ||
     (!/\b(?:not\s+(?:open\s+)?to|no)\s+(?:the\s+)?general\s+public\b/i.test(b2cCorpus) &&
       /\bgeneral\s+public\b/i.test(`${titleMeta} ${scrape.headingsText} ${rawEventType} ${extraNotes}`));
-  // Rule 1 & 4: Run Government, government initiative & Council/Federation/Chamber/Nodal Agency detection
-  const govCheckCorpus = `${scrape.title} ${orgCheckText} ${scrape.metaDescription} ${scrape.footerText} ${extraNotes} ${scrape.bodyText.slice(0, 3500)}`;
-  const isGovernment =
+  // Rule 1 & 4: Government requires explicit ministry/department/govt/public sector evidence (NOT passing policy/support mentions!)
+  const govCheckCorpus = `${scrape.title} ${orgCheckText} ${scrape.footerText} ${extraNotes} ${scrape.bodyText.slice(0, 3500)}`;
+  const hasExplicitGovtBody =
     /\.(gov|nic)\.[a-z]{2}$/i.test(getRootDomain(scrape.finalDomain || scrape.domain)) ||
-    /\b(department\s+of|ministry\s+of|government\s+of|govt\.?\s+of|nodal\s+agency|state\s+government|directorate\s+of|government\s+initiative|state\s+government\s+initiative|ministry\s+initiative)\b/i.test(
+    /\b(department\s+of|ministry\s+of|government\s+of|govt\.?\s+of|nodal\s+agency|state\s+government|directorate\s+of|public\s+sector|government\s+initiative|state\s+government\s+initiative|ministry\s+initiative)\b/i.test(
       govCheckCorpus
     );
+  const isIndustryAssocOnly =
+    /\b(manufacturers?\s+association|industry\s+association|trade\s+association|chamber\s+of\s+commerce)\b/i.test(
+      orgCheckText
+    ) && !/\b(ministry\s+of|department\s+of|government\s+of)\b/i.test(orgCheckText);
+  const isGovernment = hasExplicitGovtBody && !isIndustryAssocOnly;
   const orgAcronyms = (resolvedOrganizerName || scrape.organizerCandidate || "")
     .split(/[^A-Za-z]+/)
     .filter((t) => /^[A-Z]{3,6}$/.test(t) && !/^(INDIA|GROUP|GLOBAL|EXPO|FAIR|SHOW|EVENT|LTD|PVT|LLP|INC|PLC|GMBH)$/.test(t));
   const expansionCorpus = `${hay} ${extraNotes} ${scrape.footerText}`;
   const hasExpandedCouncilOrBody =
-    /\b(export\s+promotion\s+council|nodal\s+agency|federation\s+of|chamber\s+of\s+commerce|council\s+of\s+india|council\s+for)\b/i.test(
+    /\b(export\s+promotion\s+council|nodal\s+agency|federation\s+of|chamber\s+of\s+commerce|manufacturers?\s+association|industry\s+association|council\s+of\s+india|council\s+for)\b/i.test(
       expansionCorpus
     ) ||
     orgAcronyms.some((acr) => {
@@ -182,7 +187,7 @@ export function mapToCanonicalType(
       return re.test(expansionCorpus);
     });
   const isAssociation =
-    /\b(association|confederation|federation|chamber\s+of\s+commerce|chamber|export\s+promotion\s+council|council\s+of\s+india|council|nodal\s+agency)\b/i.test(
+    /\b(association|manufacturers?\s+association|confederation|federation|chamber\s+of\s+commerce|chamber|export\s+promotion\s+council|council\s+of\s+india|council|nodal\s+agency)\b/i.test(
       `${scrape.title} ${orgCheckText} ${scrape.metaDescription} ${scrape.footerText.slice(0, 1200)} ${extraNotes}`
     ) || hasExpandedCouncilOrBody;
   // Rule 5: Venue + Organizer requires explicit venue ownership/operator signals (NOT "own shows" or generic convention centre mentions!)
@@ -235,7 +240,20 @@ export function mapToCanonicalType(
   if (SUPPLIER_AV_RE.test(precCorpus) && !hasTrueOwnShowRegistration) {
     return "Event agency";
   }
-  // 4. Notes contradiction check — never allow Organizer when notes say not an organizer / supplier / software
+  // 4. Own-event hybrid agency (explicit own flagship expo/summit/awards/conference series -> Organizer hybrid 60-75)
+  const hasOwnNamedEventEvidence =
+    /\b(organi[sz]ed\s+by\s+us|our\s+flagship\s+(?:event|expo|summit|show|awards|conference)|our\s+own\s+(?:event|expo|summit|show|conference|b2b\s+events?)|own\s+event\s+series|organizes\s+its\s+own\s+b2b\s+events?)\b/i.test(
+      `${hay} ${extraNotes}`
+    ) && /\b(expo|summit|awards|conference|trade\s+show|exhibition)\b/i.test(`${hay} ${extraNotes}`);
+  if (
+    hasOwnNamedEventEvidence &&
+    !STALL_BUILDER_RE.test(precCorpus) &&
+    !SOFTWARE_PROVIDER_RE.test(precCorpus) &&
+    !SUPPLIER_AV_RE.test(precCorpus)
+  ) {
+    return "Organizer (expo + conference)";
+  }
+  // 5. Notes contradiction check — never allow Organizer when notes say not an organizer / supplier / software
   if (NOTES_NON_ORG_CONTRADICTION_RE.test(extraNotes)) {
     if (STALL_BUILDER_RE.test(extraNotes)) return "Stall fabrication";
     if (/\b(software|platform|ticketing|registration\s+software)\b/i.test(extraNotes)) return "Software provider";
@@ -871,12 +889,13 @@ function classifyHeuristic(
   if (scrape.siteState === "server_error") {
     const hasEvidence = scrape.emails.length > 0 || Boolean(scrape.organizerCandidate);
     const isTls = /CERT_|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME/i.test(scrape.error || "");
+    const isSocket = /UND_ERR_SOCKET|ECONNRESET|EPIPE|ECONNREFUSED|SOCKET\s+HANG\s+UP|ETIMEDOUT/i.test(scrape.error || "");
     return {
       website: scrape.inputUrl,
       companyOrEventName: guessNameFromDomain(scrape.domain),
       type: "Server error (verify)",
       eventType: "",
-      score: isTls ? 25 : hasEvidence ? 45 : 20,
+      score: isTls || isSocket ? 25 : hasEvidence ? 45 : 20,
       organizerName: "",
       organizerVerified: false,
       emails: scrape.emails,
@@ -884,6 +903,8 @@ function classifyHeuristic(
       ...baseLocation,
       notes: isTls
         ? `TLS certificate error (${scrape.error || "cert invalid"}); retry HTTP/www or verify manually`
+        : isSocket
+        ? `Socket error (${scrape.error || "connection reset"}); retry later`
         : `HTTP ${scrape.httpStatus ?? "5xx"}; temporary server error, retry later${hasEvidence ? " (real contact preserved)" : ""}`,
       status: "error",
       siteState: scrape.siteState,
@@ -941,6 +962,8 @@ function classifyHeuristic(
         ? `HTTP ${scrape.httpStatus}; dead or unreachable`
         : /CERT_|TLS|SSL/i.test(scrape.error || "")
         ? `TLS certificate expired or invalid (${scrape.error}); verify manually`
+        : /UND_ERR_SOCKET|ECONNRESET|EPIPE|ECONNREFUSED|SOCKET/i.test(scrape.error || "")
+        ? `Socket error (${scrape.error}); retry later`
         : `DNS dead or unreachable (${scrape.error || "connection failed"})`,
       status: "dead",
       siteState: scrape.siteState,
@@ -1159,7 +1182,7 @@ export function finalizeClassifiedRow(
   const isHeuristicMode = options.mode === "heuristic";
   const siteRoot = getRootDomain(scrape.finalDomain || scrape.domain);
 
-  // 1. Organizer name validation & cleaning (reject bare domain slugs & nav noise)
+  // 1. Organizer name validation & cleaning (reject bare domain slugs, nav concatenations, sentences & clipped fragments)
   let finalOrgName = (draft.organizerName || "").trim();
   let isBrandFallback = draft.isBrandFallback;
   let orgSource = draft.organizerSource;
@@ -1167,7 +1190,17 @@ export function finalizeClassifiedRow(
     finalOrgName = "";
   }
   if (finalOrgName && !isBrandFallback) {
-    finalOrgName = cleanLegalEntityName(finalOrgName);
+    // Preserve semicolon-separated joint organizers (up to 3)
+    if (finalOrgName.includes(";")) {
+      const cleanedJoint = finalOrgName
+        .split(";")
+        .map((p) => cleanLegalEntityName(p.trim()))
+        .filter(Boolean)
+        .slice(0, 3);
+      finalOrgName = cleanedJoint.join("; ");
+    } else {
+      finalOrgName = cleanLegalEntityName(finalOrgName);
+    }
   }
   // Always run descriptor/form-label/credit rejection on brand fallbacks too!
   if (finalOrgName && isBrandFallback) {
@@ -1220,11 +1253,35 @@ export function finalizeClassifiedRow(
     finalPhones = [];
   }
 
+  // 2b. Two distinct non-free mismatched footer email domains -> do NOT keep show brand as sole organizer
+  const distinctNonFreeFooterDomains = Array.from(
+    new Set(
+      (scrape.footerEmails.length > 0 ? scrape.footerEmails : finalEmails)
+        .map((em) => getRootDomain(em))
+        .filter((d) => d && d !== siteRoot && !FREE_EMAIL_DOMAINS.has(d))
+    )
+  );
+  let multiDomainOrgNote = "";
+  if (distinctNonFreeFooterDomains.length >= 2 && (isBrandFallback || !finalOrgName)) {
+    finalOrgName = "";
+    isBrandFallback = false;
+    multiDomainOrgNote = `Multiple organizer email domains (${distinctNonFreeFooterDomains.slice(0, 2).join(", ")}); legal organizer not verified`;
+  }
+
   // 3. Address sanitizer, short city validation, country normalization, and state === country cleanup
   let finalCity = sanitizeCityName(draft.city || "");
   let finalState = (draft.state || "").trim();
   let finalCountry = normalizeCountryName(draft.country || "");
   let finalAddress = draft.address ? sanitizeAddress(draft.address) : "";
+  // Never copy venue city into HQ city when notes state HQ is not provided (and no verified HQ address exists)
+  if (
+    finalCity &&
+    !finalAddress &&
+    /\bhq\s+(?:city\/address\s+|location\s+)?(?:is\s+)?not\s+(?:explicitly\s+)?(?:provided|stated|verified|listed)/i.test(draft.notes || "")
+  ) {
+    finalCity = "";
+    finalState = "";
+  }
   if (!finalAddress && draft.address && !/\b(registered\s+office|head\s+office|corporate\s+office|headquarters|\bhq\b)\b/i.test(draft.address)) {
     // If address was rejected as mixed multi-country offices, clear unverified city too
     const cSet = new Set<string>();
@@ -1384,6 +1441,17 @@ export function finalizeClassifiedRow(
     finalScore = 80;
   }
 
+  // Own-event hybrid agency (event agency with explicit own flagship event series) lands strictly in 60-75
+  const isOwnEventHybridAgency =
+    /^Organizer/.test(canonicalType) &&
+    (signals.hasClientWorkSignals || /\bagency\b/i.test(draft.rawType || "") || /\bevent\s+agency\b/i.test(draft.notes || "")) &&
+    /\b(organi[sz]ed\s+by\s+us|our\s+flagship\s+(?:event|expo|summit|show|awards|conference)|our\s+own\s+(?:event|expo|summit|show|conference|b2b\s+events?)|own\s+event\s+series|organizes\s+its\s+own\s+b2b\s+events?)\b/i.test(
+      `${scrape.title} ${scrape.metaDescription} ${scrape.bodyText} ${draft.notes || ""}`
+    );
+  if (isOwnEventHybridAgency) {
+    finalScore = Math.max(60, Math.min(finalScore, 75));
+  }
+
   // Type + Score consistency: NEVER leave "Organizer" at score 0..16!
   if (/^Organizer/.test(canonicalType) && finalScore <= 16) {
     canonicalType = isSparseJsShell
@@ -1446,6 +1514,9 @@ export function finalizeClassifiedRow(
 
   if (parentHqBlanked && !/parent company, hq not verified/i.test(finalNotes)) {
     finalNotes = `Parent company, HQ not verified; ${finalNotes}`;
+  }
+  if (multiDomainOrgNote && !/multiple organizer email domains/i.test(finalNotes)) {
+    finalNotes = `${multiDomainOrgNote}${finalNotes ? `; ${finalNotes}` : ""}`;
   }
   if (secretariatMoved && !/secretariat/i.test(finalNotes)) {
     finalNotes = `Secretariat: ${secretariatMoved}; ${finalNotes}`;
@@ -1758,7 +1829,7 @@ export async function classifyWebsite(
 
   const preferredAutoOrder: ConcreteProvider[] | undefined =
     config.provider === "auto"
-      ? groqKey && geminiKey && autoTurnCounter++ % 2 === 1
+      ? groqKey && geminiKey && autoTurnCounter++ % 3 !== 0
         ? ["gemini", "groq", "nvidia", "openrouter"]
         : ["groq", "gemini", "nvidia", "openrouter"]
       : undefined;
