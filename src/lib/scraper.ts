@@ -153,6 +153,8 @@ const LOCATION_HINTS: Array<{ pattern: RegExp; city?: string; state?: string; co
   { pattern: /\b(jakarta)\b/i, city: "Jakarta", state: "Jakarta", country: "Indonesia" },
   { pattern: /\b(accra)\b/i, city: "Accra", state: "", country: "Ghana" },
   { pattern: /\b(hong\s+kong)\b/i, city: "Hong Kong", state: "", country: "Hong Kong" },
+  { pattern: /\b(chandigarh)\b/i, city: "Chandigarh", state: "Chandigarh", country: "India" },
+  { pattern: /\b(wellington|auckland|new\s+zealand)\b/i, city: "Wellington", state: "", country: "New Zealand" },
   { pattern: /\b(amsterdam|netherlands)\b/i, city: "Amsterdam", state: "", country: "Netherlands" },
 ];
 
@@ -304,7 +306,7 @@ export function cleanEmail(raw: string): string | null {
 }
 
 export const HARD_DROP_EMAIL_RE =
-  /^(privacy|privacy[-_.]?policy|dataprotection|data[-_.]?protection|protecciondedatos|dpo|gdpr|legal|compliance|grievance|abuse|postmaster|noreply|no-reply|donotreply|do-not-reply|mailer-daemon)@/i;
+  /^(?:privacy|privacy[-_.]?policy|dataprotection|data[-_.]?protection|data[-_.]?privacy|dataprivacyofficer|protecciondedatos|dpo|gdpr|legal|compliance|grievance|abuse|postmaster|noreply|no-reply|donotreply|do-not-reply|mailer-daemon)/i;
 
 export const PLACEHOLDER_FREE_EMAIL_RE =
   /^(abc|abcd|xyz|test|testing|demo|sample|example|yourname|your\.name|name|user|placeholder|dummy|fake|johndoe|john\.doe|janedoe|temp)@/i;
@@ -531,8 +533,9 @@ export function cleanPhone(raw: string): string | null {
   if (/^00\d{2}-/.test(trimmed)) return null;
   // Reject 6-digit Indian pincodes / short numbers
   if (digits.length === 6) return null;
-  // Reject unformatted bare digit strings >= 12 digits (usually company reg numbers / timestamps / IDs)
+  // Reject unformatted bare digit strings >= 12 digits or 10-digit Unix epoch timestamps (16xxxxxxxx-18xxxxxxxx)
   if (!trimmed.startsWith("+") && !/[\s()-]/.test(trimmed) && digits.length >= 12) return null;
+  if (!trimmed.startsWith("+") && !/[\s()-]/.test(trimmed) && /^1[678]\d{8}$/.test(digits)) return null;
   if (/^1[678]\d{11}$/.test(digits)) return null;
   return trimmed;
 }
@@ -663,11 +666,13 @@ export function isVenueOnlyAddress(raw: string): boolean {
 }
 
 export function sanitizeAddress(raw: string): string {
-  // Strip trailing Email / Mobile / Tel / Phone label + value cleanly if an address precedes it
+  // Strip trailing Email / Mobile / Tel / Phone label + value and inline email tokens cleanly
   const cleaned = raw
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .split(/\s+(?:e-?mail|mobile|mob|tel|telephone|phone|ph)\s*[:\-]/i)[0]
+    .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, " ")
+    .replace(/\s+/g, " ")
     .replace(/^[,:;\s-]+|[,:;\s-]+$/g, "")
     .trim();
   if (!cleaned || cleaned.length < 10) return "";
@@ -831,6 +836,10 @@ const BUILDING_SOCIETY_RE =
 
 export function cleanLegalEntityName(raw: string): string {
   const preTrim = (raw || "").replace(/\s+/g, " ").trim();
+  // Reject web-agency footer credit lines ("Design & Developed by ...", "Designed by ...")
+  if (/^(?:design(?:ed)?\s*(?:&|and)\s*developed|developed\s*(?:&|and)\s*designed|crafted\s+by|built\s+by|maintained\s+by)\b/i.test(preTrim)) {
+    return "";
+  }
   if (
     /^(?:(?:all[- ]in[- ]one|best|top|leading|online|virtual|hybrid|cloud|b2b)\s+)*(?:event\s+management\s+software|management\s+software|event\s+software|event\s+platform|registration\s+(?:platform|software|system)|ticketing\s+(?:platform|software|system)|av\s+rental|audio[\s-]+visual\s+rental|exhibition\s+stand\s+builder|stall\s+design(?:\s+company)?|booth\s+fabrication|conference\s+software|virtual\s+events?\s+platform|event\s+tech(?:nology)?(?:\s+platform)?)$/i.test(
       preTrim

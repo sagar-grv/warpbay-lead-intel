@@ -179,6 +179,10 @@ describe("supplier, software & validator generic patterns", () => {
     assert.equal(cleanLegalEntityName("All-in-One Event Platform"), "");
     assert.equal(cleanLegalEntityName("Ticketing Software"), "");
     assert.equal(cleanLegalEntityName("Exhibition Stand Builder"), "");
+    assert.equal(cleanLegalEntityName("Design & Developed Example Agency Pvt. Ltd"), "");
+    assert.equal(cleanEmail("protecciondedatosenergia@corp.example"), null);
+    assert.equal(cleanEmail("dataprivacyofficer@corp.example"), null);
+    assert.equal(cleanPhone("1720611931"), null);
   });
 
   it("12. rejects news sentences, form text, mixed multi-country addresses, and strips Email/Mobile tails", () => {

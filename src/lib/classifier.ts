@@ -124,7 +124,7 @@ const HOTEL_VENUE_EVIDENCE_RE =
   /\b(hotel\s+rooms?|book\s+a\s+room|guest\s+rooms?|banquet\s+halls?|convention\s+cent(?:er|re)|exhibition\s+cent(?:er|re)|hall\s+rental|book\s+(?:a|our)\s+hall|event\s+venue\s+for\s+hire|ballroom|venue\s+capacity|our\s+venue|conference\s+rooms?\s+available)\b/i;
 
 const NOTES_NON_ORG_CONTRADICTION_RE =
-  /\b(not\s+(?:a\s+)?(?:b2b\s+|trade\s+show\s+|event\s+)?organi[sz]er|rather\s+than\s+(?:an?\s+)?organi[sz]er|supplier\s+rather\s+than|event\s+(?:service\s+|production\s+)?supplier|av\s+(?:rental\s+)?supplier|service\s+provider\s+for\s+clients|software\s+provider|platform\s+provider|event\s+management\s+software|ticketing\s+software|registration\s+software|stall\s+(?:builder|fabrication|design)|booth\s+(?:builder|fabrication|design)|exhibition\s+contractor|not\s+an\s+event\s+company|unrelated\s+(?:company|business|industry))\b/i;
+  /\b(not\s+(?:a\s+|an?\s+)?(?:(?:dedicated|pure|b2b|trade\s+show|expo|event|conference)(?:\s+or\s+(?:trade\s+show|expo|event|conference))*\s+)*organi[sz]er|rather\s+than\s+(?:an?\s+)?(?:(?:dedicated|b2b|trade\s+show|event)\s+)*organi[sz]er|supplier\s+rather\s+than|event\s+(?:service\s+|production\s+)?supplier|av\s+(?:rental\s+)?supplier|service\s+provider\s+for\s+clients|software\s+provider|platform\s+provider|event\s+management\s+software|ticketing\s+software|registration\s+software|stall\s+(?:builder|fabrication|design)|booth\s+(?:builder|fabrication|design)|exhibition\s+contractor|not\s+an\s+event\s+company|unrelated\s+(?:company|business|industry))\b/i;
 
 export function mapToCanonicalType(
   rawType: string,
@@ -1169,6 +1169,11 @@ export function finalizeClassifiedRow(
   if (finalOrgName && !isBrandFallback) {
     finalOrgName = cleanLegalEntityName(finalOrgName);
   }
+  // Always run descriptor/form-label/credit rejection on brand fallbacks too!
+  if (finalOrgName && isBrandFallback) {
+    finalOrgName = cleanLegalEntityName(finalOrgName);
+    if (!finalOrgName) isBrandFallback = false;
+  }
   let finalOrgVerified = Boolean(finalOrgName) && draft.organizerVerified;
   const allowBrandFallback =
     signals.hasOwnRegistrationProof ||
@@ -1176,8 +1181,9 @@ export function finalizeClassifiedRow(
     (scrape.upcomingEvents && scrape.upcomingEvents.length > 0);
   if (!finalOrgName && allowBrandFallback) {
     const brandFallback = resolveOrganizerName(scrape, { allowBrandFallback: true });
-    if (brandFallback.name && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(brandFallback.name.trim())) {
-      finalOrgName = brandFallback.name;
+    const cleanedBrand = brandFallback.name ? cleanLegalEntityName(brandFallback.name) : "";
+    if (cleanedBrand && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(cleanedBrand)) {
+      finalOrgName = cleanedBrand;
       finalOrgVerified = brandFallback.verified;
       isBrandFallback = brandFallback.source === "brand";
       orgSource = brandFallback.source;
@@ -1395,10 +1401,9 @@ export function finalizeClassifiedRow(
     `${scrape.title} ${scrape.metaDescription} ${scrape.headingsText} ${scrape.bodyText}`
   );
   if (
-    /^Organizer/.test(canonicalType) &&
-    /\b(not\s+(?:a\s+)?(?:b2b\s+|trade\s+show\s+|event\s+)?organi[sz]er|rather\s+than\s+(?:an?\s+)?organi[sz]er|supplier\s+rather\s+than|service\s+provider\s+for\s+clients|software\s+provider|platform\s+provider)\b/i.test(
-      draft.notes || ""
-    )
+    (/^(?:Organizer|Government|Association)/.test(canonicalType)) &&
+    NOTES_NON_ORG_CONTRADICTION_RE.test(draft.notes || "") &&
+    !(canonicalType === "Association (also organizes)" && /\bglobal\s+body\b|\bprofessional\s+body\b|\bassociation\b/i.test(draft.notes || ""))
   ) {
     canonicalType = /\b(software|platform|ticketing|registration\s+software)\b/i.test(draft.notes || "")
       ? "Software provider"
