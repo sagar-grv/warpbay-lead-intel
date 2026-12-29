@@ -113,7 +113,7 @@ export async function POST(req: NextRequest) {
               id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
               website: normalized,
               companyOrEventName: normalized,
-              type: "Error",
+              type: "Not checked",
               eventType: "",
               score: 0,
               organizerName: "",

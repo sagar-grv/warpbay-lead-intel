@@ -286,24 +286,85 @@ export function cleanEmail(raw: string): string | null {
   return email;
 }
 
+const UNRELATED_FREE_EMAIL_DOMAINS = new Set([
+  "qq.com",
+  "163.com",
+  "126.com",
+  "sina.com",
+  "mail.ru",
+  "yandex.ru",
+  "yeah.net",
+  "foxmail.com",
+]);
+
+export function normalizeCityName(raw: string): string {
+  const s = (raw || "").trim();
+  if (!s) return "";
+  const map: Array<[RegExp, string]> = [
+    [/^bangalore$/i, "Bengaluru"],
+    [/^gurgaon$/i, "Gurugram"],
+    [/^bombay$/i, "Mumbai"],
+    [/^goregaon$/i, "Mumbai"],
+    [/^andheri$/i, "Mumbai"],
+    [/^santacruz$/i, "Mumbai"],
+    [/^bkc$/i, "Mumbai"],
+    [/^madras$/i, "Chennai"],
+    [/^calcutta$/i, "Kolkata"],
+  ];
+  for (const [re, canonical] of map) {
+    if (re.test(s)) return canonical;
+  }
+  return s;
+}
+
+const NON_ORG_EMAIL_SECTION_RE =
+  /\b(exhibitor|exhibitors|speaker|speakers|sponsor|sponsors|partner|partners|media\s+partner|directory|listing|delegate|attendee|testimonial|client\s+list)\b/i;
+
+function isInsideNonOrgSection($: cheerio.CheerioAPI, el: cheerio.Cheerio<any>): boolean {
+  let curr = el.parent();
+  for (let depth = 0; depth < 3 && curr.length > 0; depth++) {
+    const cls = `${curr.attr("class") || ""} ${curr.attr("id") || ""}`;
+    if (/\b(footer|contact|contentinfo)\b/i.test(cls)) return false;
+    if (NON_ORG_EMAIL_SECTION_RE.test(cls)) return true;
+    const heading = curr.children("h1,h2,h3,h4").first().text().trim();
+    if (heading && NON_ORG_EMAIL_SECTION_RE.test(heading)) return true;
+    curr = curr.parent();
+  }
+  return false;
+}
+
 function extractEmailsFromScope(
   $: cheerio.CheerioAPI,
   scope: cheerio.Cheerio<any> | null,
-  rawText: string
+  rawText: string,
+  options: { isTrustedBlock?: boolean } = {}
 ): string[] {
   const found = new Set<string>();
   const mailLinks = scope ? scope.find('a[href^="mailto:"]') : $('a[href^="mailto:"]');
   mailLinks.each((_, el) => {
-    const href = $(el).attr("href") || "";
+    const node = $(el);
+    if (!options.isTrustedBlock && isInsideNonOrgSection($, node)) return;
+    const href = node.attr("href") || "";
     const cleaned = cleanEmail(href);
-    if (cleaned) found.add(cleaned);
+    if (!cleaned) return;
+    if (!options.isTrustedBlock && UNRELATED_FREE_EMAIL_DOMAINS.has(getRootDomain(cleaned))) return;
+    found.add(cleaned);
   });
 
   const deobf = deobfuscateEmails(rawText);
-  const matches = deobf.match(EMAIL_REGEX) || [];
-  for (const m of matches) {
-    const cleaned = cleanEmail(m);
-    if (cleaned) found.add(cleaned);
+  const matcher = new RegExp(EMAIL_REGEX.source, "g");
+  let m: RegExpExecArray | null;
+  while ((m = matcher.exec(deobf)) !== null) {
+    const cleaned = cleanEmail(m[0]);
+    if (!cleaned) continue;
+    if (!options.isTrustedBlock) {
+      if (UNRELATED_FREE_EMAIL_DOMAINS.has(getRootDomain(cleaned))) continue;
+      const ctx = deobf.slice(Math.max(0, m.index - 80), Math.min(deobf.length, m.index + m[0].length + 40));
+      if (/\b(exhibitor|speaker|sponsor|media\s+partner|directory)\b/i.test(ctx) && !/\b(contact|organi[sz]er|enquiry|inquiry)\b/i.test(ctx)) {
+        continue;
+      }
+    }
+    found.add(cleaned);
   }
 
   return Array.from(found).slice(0, 14);
@@ -338,6 +399,9 @@ export function cleanPhone(raw: string): string | null {
   if (!trimmed.includes("(") && trimmed.includes(")")) {
     trimmed = trimmed.replace(/\)/g, "");
   }
+  // Normalize 0091 -> +91 and strip trailing slash extension fragments (e.g. "4716 8826/834" -> "4716 8826")
+  trimmed = trimmed.replace(/^0091[\s.-]*/, "+91 ");
+  trimmed = trimmed.replace(/\/\d{2,5}$/, "").trim();
   // Fix bad Indian trunk zero formatting like "+91 033 2479 0019" or "+91 (080) 2676 1598"
   trimmed = trimmed.replace(/^\+91[\s.-]*\(?0([1-9]\d{1,3})\)?[\s.-]*/, "+91 $1 ");
   trimmed = trimmed.replace(/\s+/g, " ").trim();
@@ -582,24 +646,70 @@ export function extractOrganizerBlocks(text: string): {
   const legalEntities: string[] = [];
 
   const orgPatterns = [
-    /(?<!\bco-|\bco\s|\bjointly\s+)(?:organi[sz]ed\s+by|managed\s+by|presented\s+by|hosted\s+by|brought\s+to\s+you\s+by|a\s+flagship\s+(?:event|expo|show)\s+of)\s*[:\-–—]?\s*([A-Z][A-Za-z0-9&.,'’\s()\/-]{2,95}?)(?=\s*(?:\||•|,\s*(?:in\s+association|supported|powered|all\s+rights|©|address|tel|phone|email|fax|at\s+)|$|\n)|(?<!\b(?:Pvt|Ltd|Inc|Co|Corp|No|St|Dr|Mr|Ms))\.(?=\s|$))/i,
+    /(?<!\bco-|\bco\s|\bjointly\s+)(?:organi[sz]ed\s+by|managed\s+by|presented\s+by|hosted\s+by|brought\s+to\s+you\s+by|a\s+flagship\s+(?:event|expo|show)\s+of)\s*[:\-–—]?\s*([A-Z][A-Za-z0-9&.,'’\s()\/-]{2,140}?)(?=\s*(?:\||•|,\s*(?:supported|powered|all\s+rights|©|address|tel|phone|email|fax|at\s+)|$|\n)|(?<!\b(?:Pvt|Ltd|Inc|Co|Corp|No|St|Dr|Mr|Ms))\.(?=\s|$))/i,
   ];
+  const pushCo = (raw: string) => {
+    const cleaned = cleanLegalEntityName(raw);
+    if (
+      cleaned &&
+      cleaned.length >= 2 &&
+      cleaned.toLowerCase() !== explicitOrganizer.toLowerCase() &&
+      !coOrganizers.some((c) => c.toLowerCase() === cleaned.toLowerCase())
+    ) {
+      coOrganizers.push(cleaned);
+    }
+  };
+  const splitJointEntities = (rawGroup: string, isJointClause = false): string[] => {
+    const byAssoc = rawGroup.split(/\s+in\s+association\s+with\s+|,\s*(?=[A-Z])/i);
+    const out: string[] = [];
+    for (const chunk of byAssoc) {
+      const andParts = chunk.split(/\s+and\s+/i);
+      if (andParts.length > 1) {
+        const leftLooksComplete =
+          isJointClause ||
+          /\b(?:Pvt\.?|Ltd\.?|Limited|LLP|Inc\.?|GmbH|Council|Association|Federation|Confederation|Chamber|Institute|Forum|Foundation|Society|Trust|Group|Markets|Corp\.?|[A-Z]{2,8})$/.test(
+            andParts[0].trim()
+          );
+        const rightIsSuffixOnly = /^(?:Events?|Trade|Services|Exhibitions?|Conferences?|Media|Communications?|Pvt\.?|Ltd\.?|Limited|LLP|Inc\.?)\b/i.test(
+          andParts[1].trim()
+        );
+        if (leftLooksComplete && !rightIsSuffixOnly) {
+          out.push(...andParts.map((s) => s.trim()).filter((s) => s.length >= 2));
+          continue;
+        }
+      }
+      if (chunk.trim().length >= 2) out.push(chunk.trim());
+    }
+    return out;
+  };
   for (const re of orgPatterns) {
     const match = text.match(re);
     if (match && match[1]) {
       explicitRaw = match[0].trim().slice(0, 140);
-      explicitOrganizer = cleanLegalEntityName(match[1]);
-      if (explicitOrganizer) break;
+      const parts = splitJointEntities(match[1], false);
+      if (parts.length > 0) {
+        const primary = cleanLegalEntityName(parts[0]);
+        if (primary) {
+          explicitOrganizer = primary;
+          for (const extra of parts.slice(1)) pushCo(extra);
+          break;
+        }
+      }
     }
   }
 
   const coMatch = text.match(
-    /(?:co-?organi[sz]ed\s+by|jointly\s+organi[sz]ed\s+by|in\s+association\s+with)\s*[:\-–—]?\s*([A-Z][A-Za-z0-9&.,'’\s()\/-]{2,95}?)(?=\s*(?:\||•|©|$|\n)|(?<!\b(?:Pvt|Ltd|Inc|Co|Corp|No|St|Dr|Mr|Ms))\.(?=\s|$))/i
+    /(?:co-?organi[sz]ed\s+by|jointly\s+organi[sz]ed\s+by|in\s+association\s+with)\s*[:\-–—]?\s*([A-Z][A-Za-z0-9&.,'’\s()\/-]{2,140}?)(?=\s*(?:\||•|©|$|\n)|(?<!\b(?:Pvt|Ltd|Inc|Co|Corp|No|St|Dr|Mr|Ms))\.(?=\s|$))/i
   );
   if (coMatch && coMatch[1]) {
-    const co = cleanLegalEntityName(coMatch[1]);
-    if (co && co.toLowerCase() !== explicitOrganizer.toLowerCase()) {
-      coOrganizers.push(co);
+    const isJoint = /jointly|co-?organi/i.test(coMatch[0]);
+    const parts = splitJointEntities(coMatch[1], isJoint);
+    if (!explicitOrganizer && parts.length > 1) {
+      explicitOrganizer = cleanLegalEntityName(parts[0]);
+      explicitRaw = coMatch[0].trim().slice(0, 140);
+      for (const extra of parts.slice(1)) pushCo(extra);
+    } else {
+      for (const part of parts) pushCo(part);
     }
   }
 
@@ -657,9 +767,24 @@ function cleanText(raw: string): string {
     .trim();
 }
 
+const MAX_HOME_INITIAL_BYTES = 350_000;
 const MAX_HTML_BYTES = 1_500_000;
+const MAX_SUBPAGE_BYTES = 280_000;
 
-async function readStreamCapped(res: Response, maxBytes: number): Promise<string> {
+function hasEnoughEarlyHtml(html: string): boolean {
+  if (/<\/html>/i.test(html)) return true;
+  if (html.length < MAX_HOME_INITIAL_BYTES) return false;
+  const hasFooter = /<footer\b|class=["'][^"']*footer/i.test(html);
+  const hasBodyText = html.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?<\/style>/gi, "").replace(/<[^>]+>/g, " ").trim().length > 1200;
+  const hasContact = /@|mailto:|organi[sz]ed\s+by|copyright|©/i.test(html);
+  return hasFooter && hasBodyText && hasContact;
+}
+
+async function readStreamCapped(
+  res: Response,
+  maxBytes: number,
+  adaptive = false
+): Promise<string> {
   if (!res.body) {
     const txt = await res.text();
     return txt.length > maxBytes ? txt.slice(0, maxBytes) : txt;
@@ -668,6 +793,7 @@ async function readStreamCapped(res: Response, maxBytes: number): Promise<string
   const decoder = new TextDecoder("utf-8");
   let bytesRead = 0;
   let result = "";
+  let nextCheckAt = MAX_HOME_INITIAL_BYTES;
   try {
     while (bytesRead < maxBytes) {
       const { value, done } = await reader.read();
@@ -676,6 +802,10 @@ async function readStreamCapped(res: Response, maxBytes: number): Promise<string
       const chunk = value.byteLength > remaining ? value.subarray(0, remaining) : value;
       bytesRead += chunk.byteLength;
       result += decoder.decode(chunk, { stream: true });
+      if (adaptive && bytesRead >= nextCheckAt) {
+        if (hasEnoughEarlyHtml(result)) break;
+        nextCheckAt += 250_000;
+      }
     }
     result += decoder.decode();
   } finally {
@@ -688,11 +818,13 @@ const MAX_REDIRECT_HOPS = 5;
 
 async function fetchWithTimeout(
   url: string,
-  timeoutMs: number
+  timeoutMs: number,
+  options: { maxBytes?: number; adaptive?: boolean; allowXml?: boolean } = {}
 ): Promise<{ status: number; finalUrl: string; html: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let currentUrl = url;
+  const cap = options.maxBytes ?? MAX_SUBPAGE_BYTES;
 
   try {
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
@@ -704,7 +836,9 @@ async function fetchWithTimeout(
         signal: controller.signal,
         headers: {
           "User-Agent": USER_AGENT,
-          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          Accept: options.allowXml
+            ? "application/xml,text/xml;q=0.9,*/*;q=0.5"
+            : "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
           "Accept-Language": "en-US,en;q=0.9",
           "Cache-Control": "no-cache",
         },
@@ -724,11 +858,14 @@ async function fetchWithTimeout(
       }
 
       const contentType = res.headers.get("content-type") || "";
-      if (!contentType.includes("text/html") && !contentType.includes("application/xhtml")) {
+      const isOkType = options.allowXml
+        ? contentType.includes("xml") || contentType.includes("text/plain")
+        : contentType.includes("text/html") || contentType.includes("application/xhtml");
+      if (!isOkType) {
         await res.body?.cancel().catch(() => {});
         return { status: res.status, finalUrl: currentUrl, html: "" };
       }
-      const html = await readStreamCapped(res, MAX_HTML_BYTES);
+      const html = await readStreamCapped(res, cap, Boolean(options.adaptive));
       return { status: res.status, finalUrl: currentUrl, html };
     }
     throw new Error("Too many redirects");
@@ -986,14 +1123,102 @@ function classifySubpageSource(url: string): ContactSource {
   return "homepage";
 }
 
-function sortEmailsPreferCorporate(emails: string[]): string[] {
+function rankAndCapEmails(
+  emails: string[],
+  emailSources: Record<string, ContactSource>,
+  siteRoot: string,
+  organizerName: string,
+  max = 4
+): string[] {
+  const orgTokens = organizerName
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !/^(pvt|ltd|private|limited|llp|inc|group|events|india|global|the|and)$/.test(t));
   const unique = Array.from(new Set(emails.map((e) => e.toLowerCase())));
-  return unique.sort((a, b) => {
-    const aFree = FREE_EMAIL_DOMAINS.has(getRootDomain(a));
-    const bFree = FREE_EMAIL_DOMAINS.has(getRootDomain(b));
-    if (aFree !== bFree) return aFree ? 1 : -1;
-    return 0;
+  const scoreEmail = (em: string): number => {
+    const src = emailSources[em] || "homepage";
+    const dom = getRootDomain(em);
+    const isFree = FREE_EMAIL_DOMAINS.has(dom) || UNRELATED_FREE_EMAIL_DOMAINS.has(dom);
+    const isTrustedSrc = src === "footer" || src === "contact" || src === "privacy" || src === "json-ld";
+    const matchesOrg = !isFree && orgTokens.some((t) => dom.includes(t));
+    const matchesSite = !isFree && dom === siteRoot;
+
+    let rank = 0;
+    if (isTrustedSrc) rank += 40;
+    else if (src === "about") rank += 25;
+    if (matchesOrg) rank += 20;
+    if (matchesSite) rank += 15;
+    else if (!isFree) rank += 8; // parent / partner org domain
+    if (isFree) rank -= 30;
+    // Slightly prefer general organizer inboxes over personal/unrelated ones
+    if (/^(info|contact|enquiry|inquiry|sales|expo|exhibition|conference|summit|marketing|hello|admin|desk|partnerships|support)@/i.test(em)) {
+      rank += 5;
+    }
+    return rank;
+  };
+  return unique.sort((a, b) => scoreEmail(b) - scoreEmail(a)).slice(0, max);
+}
+
+export function normalizePhoneDisplay(raw: string, country: string): string {
+  let cleaned = cleanPhone(raw) || raw.trim();
+  if (!cleaned) return "";
+  cleaned = cleaned.replace(/^0091[\s.-]*/, "+91 ").replace(/\s+/g, " ").trim();
+  if (country.toLowerCase() === "india" && !cleaned.startsWith("+")) {
+    const digits = cleaned.replace(/\D/g, "");
+    if (/^0[1-9]\d{9}$/.test(digits)) {
+      cleaned = `+91 ${cleaned.replace(/^0/, "")}`;
+    } else if (/^[1-9]\d{9}$/.test(digits)) {
+      cleaned = `+91 ${cleaned}`;
+    } else if (/^91\d{10}$/.test(digits)) {
+      cleaned = `+${digits.slice(0, 2)} ${digits.slice(2)}`;
+    }
+  }
+  return cleaned;
+}
+
+export function rankAndCapPhones(
+  phones: string[],
+  phoneSources: Record<string, ContactSource>,
+  country: string,
+  max = 4
+): string[] {
+  const normalizedList = phones
+    .map((p) => ({
+      orig: p,
+      display: normalizePhoneDisplay(p, country),
+      digits: normalizePhoneKey(p),
+      src: phoneSources[p] || "homepage",
+    }))
+    .filter((item) => item.display && item.digits.length >= 10);
+
+  // Drop locality-only numbers when a full +country version with the same trailing 10 digits exists
+  const fullTailSet = new Set(
+    normalizedList
+      .filter((i) => i.display.startsWith("+") && i.digits.length >= 11)
+      .map((i) => i.digits.slice(-10))
+  );
+
+  const deduped: typeof normalizedList = [];
+  const seenKeys = new Set<string>();
+  const srcScore = (s: ContactSource) =>
+    s === "footer" || s === "contact" || s === "json-ld" ? 3 : s === "about" || s === "privacy" ? 2 : 1;
+
+  normalizedList.sort((a, b) => {
+    const aFull = a.display.startsWith("+") ? 1 : 0;
+    const bFull = b.display.startsWith("+") ? 1 : 0;
+    return srcScore(b.src) - srcScore(a.src) || bFull - aFull;
   });
+
+  for (const item of normalizedList) {
+    const key = item.digits.length >= 10 ? item.digits.slice(-10) : item.digits;
+    if (!item.display.startsWith("+") && fullTailSet.has(key)) continue;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    deduped.push(item);
+    if (deduped.length >= max) break;
+  }
+
+  return deduped.map((i) => i.display);
 }
 
 /**
@@ -1130,7 +1355,7 @@ export function parseScrapeFromHtml(
     const rawF = el.text();
     const cleanedF = cleanText(rawF);
     if (cleanedF.length > 10) footerChunks.push(cleanedF);
-    for (const em of extractEmailsFromScope($, el, rawF)) {
+    for (const em of extractEmailsFromScope($, el, rawF, { isTrustedBlock: true })) {
       footerEmailsList.push(em);
       addEmail(em, "footer");
     }
@@ -1228,7 +1453,11 @@ export function parseScrapeFromHtml(
 
     if (!baseResult.pagesCrawled.includes(sub.url)) baseResult.pagesCrawled.push(sub.url);
 
-    for (const em of extractEmailsFromScope($sub, null, subRaw)) addEmail(em, sub.source);
+    for (const em of extractEmailsFromScope($sub, null, subRaw, {
+      isTrustedBlock: sub.source === "contact" || sub.source === "privacy",
+    })) {
+      addEmail(em, sub.source);
+    }
     const subPhones = extractPhonesWithFaxFilter($sub, null, subRaw);
     for (const f of subPhones.faxExcluded) faxExcludedAll.add(normalizePhoneKey(f));
     for (const ph of subPhones.phones) addPhone(ph, sub.source);
@@ -1325,39 +1554,60 @@ export function parseScrapeFromHtml(
     }
   }
   const venueLoc = venueSnippet ? extractLocationHints(venueSnippet) : { city: "", state: "", country: "" };
-  const eventCity = jsonLd.eventCity || venueCandidate?.city || venueLoc.city || "";
+  const eventCity = normalizeCityName(jsonLd.eventCity || venueCandidate?.city || venueLoc.city || "");
   const eventState = jsonLd.eventState || venueCandidate?.state || venueLoc.state || "";
   const eventCountry = jsonLd.eventCountry || venueCandidate?.country || venueLoc.country || "";
 
-  // Derive HQ city/state/country strictly from HQ evidence — NEVER from event venue, NEVER default to India!
-  const sortedEmails = sortEmailsPreferCorporate(allEmails);
+  // Derive HQ city/state/country from HQ evidence + single-location inference (never default to India!)
   const footerFallbackLoc = extractLocationHints(footerText);
+  const bodyFallbackLoc = extractLocationHints(bodyText);
   const phoneCountry = inferCountryFromPhone(allPhones);
   const hqAddress = bestHq?.address || jsonLd.address || "";
-  const hqCity =
+  let hqCity = normalizeCityName(
     bestHq?.city ||
-    jsonLd.city ||
-    (!isVenueOnlyAddress(footerText) ? footerFallbackLoc.city : "") ||
-    "";
-  const hqState =
+      jsonLd.city ||
+      footerFallbackLoc.city ||
+      ""
+  );
+  let hqState =
     bestHq?.state ||
     jsonLd.state ||
-    (!isVenueOnlyAddress(footerText) ? footerFallbackLoc.state : "") ||
+    footerFallbackLoc.state ||
     "";
-  const hqCountry =
+  let hqCountry =
     bestHq?.country ||
     jsonLd.country ||
-    (!isVenueOnlyAddress(footerText) ? footerFallbackLoc.country : "") ||
+    footerFallbackLoc.country ||
     phoneCountry ||
     "";
 
+  // Single-location inference: if HQ city is blank and either (a) state is known with one city on site,
+  // or (b) contact/footer gave email/phone + exactly one city not labeled as a separate venue, fill HQ!
+  if (!hqCity) {
+    if (hqState && bodyFallbackLoc.city && bodyFallbackLoc.state.toLowerCase() === hqState.toLowerCase()) {
+      hqCity = normalizeCityName(bodyFallbackLoc.city);
+      if (!hqCountry && bodyFallbackLoc.country) hqCountry = bodyFallbackLoc.country;
+    } else if (hqState && eventCity && eventState.toLowerCase() === hqState.toLowerCase()) {
+      hqCity = normalizeCityName(eventCity);
+      if (!hqCountry && eventCountry) hqCountry = eventCountry;
+    } else if (!eventCity && bodyFallbackLoc.city && (allEmails.length > 0 || allPhones.length > 0)) {
+      const hasSeparateVenueLabel = /\b(venue|held\s+at|taking\s+place\s+at)\b/i.test(bodyText);
+      if (!hasSeparateVenueLabel) {
+        hqCity = normalizeCityName(bodyFallbackLoc.city);
+        if (!hqState && bodyFallbackLoc.state) hqState = bodyFallbackLoc.state;
+        if (!hqCountry && bodyFallbackLoc.country) hqCountry = bodyFallbackLoc.country;
+      }
+    }
+  }
+
   // Domain vs Footer/Contact Email mismatch check (ignores subdomains & free providers!)
   const siteRoot = getRootDomain(finalDomain || domain);
-  const footerAndContactEmails = sortedEmails.filter((em) => {
+  const preliminaryEmails = rankAndCapEmails(allEmails, emailSources, siteRoot, explicitOrganizer || jsonLd.orgName || "", 10);
+  const footerAndContactEmails = preliminaryEmails.filter((em) => {
     const src = emailSources[em];
     return src === "footer" || src === "contact" || src === "privacy" || src === "json-ld";
   });
-  const emailsToCompare = footerAndContactEmails.length > 0 ? footerAndContactEmails : sortedEmails;
+  const emailsToCompare = footerAndContactEmails.length > 0 ? footerAndContactEmails : preliminaryEmails;
   const mismatchedDomains = new Set<string>();
   let freeEmailCount = 0;
   let corpEmailCount = 0;
@@ -1365,7 +1615,7 @@ export function parseScrapeFromHtml(
   for (const email of emailsToCompare) {
     const emailDomain = getRootDomain(email);
     if (!emailDomain) continue;
-    if (FREE_EMAIL_DOMAINS.has(emailDomain)) {
+    if (FREE_EMAIL_DOMAINS.has(emailDomain) || UNRELATED_FREE_EMAIL_DOMAINS.has(emailDomain)) {
       freeEmailCount++;
       continue;
     }
@@ -1375,8 +1625,9 @@ export function parseScrapeFromHtml(
     }
   }
 
-  // Organizer hierarchy resolution (Priority 3) — NEVER falls back to event name or bare domain slug!
-  const footerLegalClean = cleanLegalEntityName(footerOrg.legalEntities[0] || copyrightText);
+  // Organizer hierarchy resolution (Priority 3) — copyright entity alone does not override explicit/contact/about!
+  const footerLegalClean = cleanLegalEntityName(footerOrg.legalEntities[0] || "");
+  const copyrightClean = cleanLegalEntityName(copyrightText);
   let organizerCandidate = "";
   let organizerEvidenceSource: ScrapeResult["organizerEvidenceSource"] = "";
 
@@ -1392,15 +1643,18 @@ export function parseScrapeFromHtml(
   } else if (aboutLegalName) {
     organizerCandidate = cleanLegalEntityName(aboutLegalName);
     organizerEvidenceSource = organizerCandidate ? "about" : "";
+  } else if (copyrightClean && /\b(pvt|ltd|limited|llp|inc|gmbh|council|association|federation|confederation|forum|society|foundation|chamber)\b/i.test(copyrightClean)) {
+    organizerCandidate = copyrightClean;
+    organizerEvidenceSource = "footer_legal";
   } else if (mismatchedDomains.size > 0) {
     const extDom = Array.from(mismatchedDomains)[0];
     organizerCandidate = extDom;
     organizerEvidenceSource = "email_domain";
   }
 
-  const finalFooterEmails = sortEmailsPreferCorporate(footerEmailsList).slice(0, 8);
-  const finalEmails = sortedEmails.slice(0, 10);
-  const finalPhones = allPhones.slice(0, 8);
+  const finalFooterEmails = rankAndCapEmails(footerEmailsList, emailSources, siteRoot, organizerCandidate, 4);
+  const finalEmails = rankAndCapEmails(allEmails, emailSources, siteRoot, organizerCandidate, 4);
+  const finalPhones = rankAndCapPhones(allPhones, phoneSources, hqCountry, 4);
 
   baseResult.title = title.slice(0, 180);
   baseResult.ogSiteName = ogSiteName;
@@ -1552,7 +1806,10 @@ export async function scrapeWebsite(
   for (let idx = 0; idx < uniqueAttempts.length; idx++) {
     const url = uniqueAttempts[idx];
     try {
-      const res = await fetchWithTimeout(url, idx === 0 ? timeoutMs : Math.min(timeoutMs, 3500));
+      const res = await fetchWithTimeout(url, idx === 0 ? timeoutMs : Math.min(timeoutMs, 3500), {
+        maxBytes: MAX_HTML_BYTES,
+        adaptive: true,
+      });
       fetched = res;
       if (
         (res.status >= 200 && res.status < 400 && res.html.length > 300) ||
@@ -1611,6 +1868,40 @@ export async function scrapeWebsite(
   const homeParsed = parseScrapeFromHtml(inputUrl, fetched.finalUrl, fetched.status, fetched.html);
   if (depth === 1 || homeParsed.siteState !== "ok" || !fetched.html) {
     return homeParsed;
+  }
+
+  // Safe SSRF-checked sitemap.xml fallback for sparse JS-shell / Wix sites
+  if (homeParsed.bodyText.length < 180) {
+    try {
+      const sitemapUrl = new URL("/sitemap.xml", fetched.finalUrl).toString();
+      const smRes = await fetchWithTimeout(sitemapUrl, Math.min(timeoutMs, 3000), {
+        maxBytes: 180_000,
+        allowXml: true,
+      });
+      if (smRes.status >= 200 && smRes.status < 400 && smRes.html) {
+        const locs = Array.from(smRes.html.matchAll(/<loc>([^<]+)<\/loc>/gi))
+          .map((m) => m[1].trim())
+          .slice(0, 20);
+        const slugHints = locs
+          .map((l) => {
+            try {
+              return new URL(l).pathname.replace(/[-_/]+/g, " ").trim();
+            } catch {
+              return "";
+            }
+          })
+          .filter((p) => p.length >= 3 && !/^sitemap/i.test(p))
+          .join(" | ");
+        if (slugHints) {
+          homeParsed.headingsText = [homeParsed.headingsText, slugHints.slice(0, 600)]
+            .filter(Boolean)
+            .join(" | ");
+          homeParsed.pagesCrawled.push(sitemapUrl);
+        }
+      }
+    } catch {
+      // skip unavailable sitemap
+    }
   }
 
   // Discover priority internal pages: contact -> about -> privacy -> events/portfolio

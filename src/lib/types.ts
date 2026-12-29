@@ -8,6 +8,30 @@ export type ClassificationStatus =
 
 export type LLMProvider = "auto" | "gemini" | "groq" | "nvidia" | "openrouter" | "heuristic";
 
+export const CANONICAL_TYPES = [
+  "Organizer (B2B expo)",
+  "Organizer (B2B conference)",
+  "Organizer (trade show)",
+  "Organizer (summit)",
+  "Organizer (expo + conference)",
+  "Venue + Organizer",
+  "Media + Events",
+  "Association (also organizes)",
+  "Event agency",
+  "Stall fabrication",
+  "Venue",
+  "Hotel / venue",
+  "Training provider",
+  "B2C expo",
+  "Blocked (verify)",
+  "Server error (verify)",
+  "Dead / parked",
+  "Not checked",
+  "Other company",
+] as const;
+
+export type CanonicalType = (typeof CANONICAL_TYPES)[number];
+
 export type LeadStatus = "" | "verified" | "contacted" | "review" | "ignore";
 export type CrawlDepth = 1 | 2 | 3;
 
@@ -95,7 +119,7 @@ export interface ScrapeResult {
   phoneSources?: Record<string, ContactSource>;
   explicitOrganizerText?: string;
   organizerCandidate?: string;
-  organizerEvidenceSource?: "explicit" | "footer_legal" | "email_domain" | "json_ld" | "about" | "";
+  organizerEvidenceSource?: "explicit" | "footer_legal" | "email_domain" | "json_ld" | "about" | "brand" | "";
   coOrganizers?: string[];
   aboutLegalName?: string;
   hqCity?: string;
