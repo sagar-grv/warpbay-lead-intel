@@ -612,21 +612,26 @@ export function extractLocationHints(text: string): {
   let country = "";
   let address = "";
 
+  // Pick the EARLIEST-occurring location hint in text (not first array order!)
+  let bestIdx = Number.POSITIVE_INFINITY;
   for (const hint of LOCATION_HINTS) {
-    if (hint.pattern.test(text)) {
-      if (!city && hint.city) city = hint.city;
-      if (!state && hint.state) state = hint.state;
-      if (!country) country = hint.country;
-      break;
+    const m = hint.pattern.exec(text);
+    if (m && m.index < bestIdx) {
+      bestIdx = m.index;
+      city = hint.city || "";
+      state = hint.state || "";
+      country = hint.country;
     }
   }
 
   if (!country) {
+    let bestCIdx = Number.POSITIVE_INFINITY;
     for (const c of COUNTRY_HINTS) {
       const re = new RegExp(`\\b${c.replace(/\s+/g, "\\s+")}\\b`, "i");
-      if (re.test(text)) {
+      const m = re.exec(text);
+      if (m && m.index < bestCIdx) {
+        bestCIdx = m.index;
         country = c === "United States" ? "USA" : c === "United Kingdom" ? "UK" : c === "United Arab Emirates" ? "UAE" : c;
-        break;
       }
     }
   }
@@ -635,7 +640,9 @@ export function extractLocationHints(text: string): {
     /(?:registered\s+office|head\s+office|corporate\s+office|office\s+address|address|office|headquarters)[:\s-]*([^\n|]{12,160})/i
   );
   if (addressMatch && addressMatch[1]) {
-    address = sanitizeAddress(addressMatch[1]);
+    address = sanitizeAddress(
+      addressMatch[1].split(/\s+(?:branch|regional|secondary|\w+\s+office)\s*[:\-]/i)[0] || addressMatch[1]
+    );
   }
 
   return { city, state, country, address };
@@ -658,7 +665,8 @@ export function extractAddressCandidates(
   let m: RegExpExecArray | null;
   while ((m = labelRe.exec(text)) !== null) {
     const label = m[0].slice(0, m[0].indexOf(m[1]));
-    const rawAddr = sanitizeAddress(m[1]);
+    const trimmedVal = m[1].split(/\s+(?:(?:get\s+in\s+touch|tel|phone|mobile|fax|email)\s*[:\-]|(?:[a-z]+\s+)?(?:branch|regional|secondary)\s+office\s*[:\-]|[A-Z][a-z]+\s+Office\s*[:\-])/i)[0] || m[1];
+    const rawAddr = sanitizeAddress(trimmedVal);
     if (!rawAddr) continue;
     const loc = extractLocationHints(rawAddr);
     const isVenue = /venue|location/i.test(label) || isVenueOnlyAddress(rawAddr);
@@ -711,8 +719,8 @@ export function cleanLegalEntityName(raw: string): string {
     cleaned = dupGroup[2].trim();
   }
   // If an explicit "Pvt Ltd / Ltd / LLP / Inc / GmbH" appears after noise words like "Company", take the entity phrase
-  const afterNoise = cleaned.match(/(?:compan(?:y|ies)|events?|exhibitions?|shows?)\s+([A-Z][A-Za-z0-9&.'\s-]{2,55}\s+(?:Pvt\.?\s*Ltd\.?|Private\s+Limited|Ltd\.?|Limited|LLP|Inc\.?|GmbH))$/i);
-  if (afterNoise && afterNoise[1] && NAV_FORBIDDEN_RE.test(cleaned)) {
+  const afterNoise = cleaned.match(/\b(?:leading|premier|largest|organized|organised|compan(?:y|ies)|agency|organizers?|organisers?)\s+([A-Z][A-Za-z0-9&.'\s-]{2,55}\s+(?:Pvt\.?\s*Ltd\.?|Private\s+Limited|Ltd\.?|Limited|LLP|Inc\.?|GmbH))$/i);
+  if (afterNoise && afterNoise[1]) {
     cleaned = afterNoise[1].trim();
   }
 
@@ -1640,7 +1648,16 @@ export function parseScrapeFromHtml(
       }
       return sourceRank[b.source] - sourceRank[a.source] || (b.year ?? 0) - (a.year ?? 0);
     });
-  const bestHq = hqCandidates[0];
+  const distinctCandCountries = new Set(hqCandidates.map((c) => c.country).filter(Boolean));
+  const looksLikeRegionalBranch = (addr: string) =>
+    /^\s*(?:for|branch|regional)\s+[A-Z]/i.test(addr);
+  const nonRegionalHq = hqCandidates.filter((c) => !looksLikeRegionalBranch(c.address));
+  const bestHq =
+    nonRegionalHq.length > 0
+      ? nonRegionalHq[0]
+      : distinctCandCountries.size >= 2 || (hqCandidates[0] && looksLikeRegionalBranch(hqCandidates[0].address))
+      ? undefined
+      : hqCandidates[0];
   const venueCandidate = addressCandidates.find((c) => c.isVenue);
 
   // Determine venueName & eventCity SEPARATELY from HQ (purely generic patterns + Venue/Held-at labels)
