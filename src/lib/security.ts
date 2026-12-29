@@ -91,14 +91,13 @@ export function isReviewerUnlocked(req: NextRequest): boolean {
 
 /**
  * Determines whether server-side LLM env keys may be used for this request.
- * In production, server keys are NEVER exposed unless a valid HMAC-signed
- * reviewer session cookie is present. Locally in dev (when no passcode is set),
- * keys remain usable for development testing.
+ * - If WARPBAY_REVIEWER_PASSCODE is set, a valid HMAC-signed reviewer cookie is required.
+ * - If no passcode is configured, server keys are open (still guarded by Origin CSRF checks,
+ *   per-IP sliding-window burst limits, and signed daily/monthly quota cookies).
  */
 export function canUseServerLlmKeys(req: NextRequest): boolean {
-  if (isReviewerUnlocked(req)) return true;
-  if (process.env.NODE_ENV !== "production" && !isAuthConfigured()) return true;
-  return false;
+  if (!isAuthConfigured()) return true;
+  return isReviewerUnlocked(req);
 }
 
 export function hasByokApiKey(cfg?: {

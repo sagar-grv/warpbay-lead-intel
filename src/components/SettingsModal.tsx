@@ -234,7 +234,7 @@ export function SettingsModal({
                   ? "Unlocked (Server AI)"
                   : authState?.authConfigured
                   ? "Locked · Heuristic/BYOK"
-                  : "Local dev / BYOK"}
+                  : "Open (quota & rate limited)"}
               </span>
             </div>
 

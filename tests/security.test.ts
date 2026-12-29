@@ -4,6 +4,7 @@ import { buildFallbackPlan } from "@/lib/llm-fallback";
 import { redactSecrets } from "@/lib/logger";
 import { sanitizePromptData, wrapUntrustedData } from "@/lib/prompt-safety";
 import {
+  canUseServerLlmKeys,
   checkSlidingWindowRateLimit,
   clearRateLimits,
   evaluateSignedQuota,
@@ -68,6 +69,23 @@ describe("HMAC tokens & reviewer passcode", () => {
     const byok = buildFallbackPlan({ provider: "auto", geminiApiKey: "AIza_user" }, env, undefined, false);
     assert.ok(byok.length > 0);
     assert.ok(byok.every((t) => t.provider === "gemini" && t.apiKey === "AIza_user"));
+  });
+
+  it("allows open access when passcode is unset and enforces gate when passcode is set", () => {
+    const prev = process.env.WARPBAY_REVIEWER_PASSCODE;
+    const reqNoCookie = {
+      headers: { get: () => null },
+      cookies: { get: () => undefined },
+    } as unknown as NextRequest;
+    try {
+      delete process.env.WARPBAY_REVIEWER_PASSCODE;
+      assert.equal(canUseServerLlmKeys(reqNoCookie), true);
+      process.env.WARPBAY_REVIEWER_PASSCODE = "locked-now";
+      assert.equal(canUseServerLlmKeys(reqNoCookie), false);
+    } finally {
+      if (prev === undefined) delete process.env.WARPBAY_REVIEWER_PASSCODE;
+      else process.env.WARPBAY_REVIEWER_PASSCODE = prev;
+    }
   });
 });
 

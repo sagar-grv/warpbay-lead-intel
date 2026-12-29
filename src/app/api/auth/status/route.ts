@@ -6,7 +6,7 @@ export const runtime = "nodejs";
 export async function GET(req: NextRequest) {
   return NextResponse.json({
     ok: true,
-    authRequired: isAuthConfigured() || process.env.NODE_ENV === "production",
+    authRequired: isAuthConfigured(),
     authConfigured: isAuthConfigured(),
     reviewerUnlocked: isReviewerUnlocked(req),
     serverKeysAvailable: canUseServerLlmKeys(req),

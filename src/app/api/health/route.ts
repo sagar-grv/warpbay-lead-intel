@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
   const serverKeysAllowed = canUseServerLlmKeys(req);
   return NextResponse.json({
     ok: true,
-    authRequired: isAuthConfigured() || process.env.NODE_ENV === "production",
+    authRequired: isAuthConfigured(),
     authConfigured: isAuthConfigured(),
     reviewerUnlocked: isReviewerUnlocked(req),
     quotaLimits: { daily: DAILY_QUOTA_LIMIT, monthly: MONTHLY_QUOTA_LIMIT },
