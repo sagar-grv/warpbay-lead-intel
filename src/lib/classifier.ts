@@ -13,7 +13,7 @@ import {
   runWithModelFallback,
 } from "./llm-fallback";
 import { wrapUntrustedData } from "./prompt-safety";
-import { cleanLegalEntityName, extractLocationHints, inferCountryFromPhone, normalizeCityName } from "./scraper";
+import { cleanLegalEntityName, extractLocationHints, inferCountryFromPhone, normalizeCityName, normalizeCountryName } from "./scraper";
 import type { AnalyzedRow, CanonicalType, LLMConfig, NegativeSignalHit, ScrapeResult } from "./types";
 import { getRootDomain } from "./url-utils";
 
@@ -92,6 +92,7 @@ export interface CapScoreContext {
   isStaleOnly?: boolean;
   isJsShell?: boolean;
   hasEvidenceOnError?: boolean;
+  isHeuristicMode?: boolean;
   siteState?: ScrapeResult["siteState"];
 }
 
@@ -171,15 +172,15 @@ export function mapToCanonicalType(
     return "Other company";
   }
 
-  const hasExpo = /expo|exhibition|trade\s*show|trade\s*fair/.test(`${lt} ${ev} ${scrape.title.toLowerCase()} ${scrape.metaDescription.toLowerCase()}`);
-  const hasConf = /conference|confex/.test(`${lt} ${ev} ${scrape.title.toLowerCase()}`);
-  const hasSummit = /summit/.test(`${lt} ${ev} ${scrape.title.toLowerCase()}`);
-  const hasTradeShow = /trade\s*show|trade\s*fair/.test(`${lt} ${ev} ${signals.positiveSignals.join(" ")}`);
+  const corpus = `${scrape.title} ${scrape.metaDescription} ${scrape.headingsText} ${scrape.bodyText}`.toLowerCase();
+  const expoCount = (corpus.match(/\b(expo|exhibition|trade\s*show|trade\s*fair|exhibitor|stall\s+booking|booth\s+booking)\b/g) || []).length;
+  const confCount = (corpus.match(/\b(conference|confex|summit|delegate|symposium|forum)\b/g) || []).length;
+  const summitHits = (corpus.match(/\bsummit\b/g) || []).length;
 
-  if (hasExpo && hasConf) return "Organizer (expo + conference)";
-  if (hasSummit && !hasExpo) return "Organizer (summit)";
-  if (hasConf && !hasExpo) return "Organizer (B2B conference)";
-  if (hasTradeShow) return "Organizer (trade show)";
+  if (expoCount >= 2 && confCount >= 2) return "Organizer (expo + conference)";
+  if (summitHits >= 2 && expoCount < 2) return "Organizer (summit)";
+  if (confCount > expoCount && expoCount === 0) return "Organizer (B2B conference)";
+  if (/\btrade\s*show|\btrade\s*fair/i.test(corpus)) return "Organizer (trade show)";
   return "Organizer (B2B expo)";
 }
 
@@ -253,6 +254,16 @@ export function capScoreByTypeAndNotes(
     return Math.max(50, Math.min(finalScore, 69));
   }
 
+  // Stale organizer site: 60-72 (takes precedence over Association 84 cap)
+  if (ctx.isStaleOnly) {
+    return Math.max(60, Math.min(finalScore, 72));
+  }
+
+  // Association (also organizes) caps at 84 unless reclassified as Organizer
+  if (/association\s*\(also organizes\)/.test(lowerType)) {
+    return Math.min(finalScore, 84);
+  }
+
   // 72-84: Venue + Organizer (deterministic floor + cap!)
   if (isVenuePlusOrg) {
     return Math.max(72, Math.min(finalScore, 84));
@@ -261,11 +272,6 @@ export function capScoreByTypeAndNotes(
   // Sparse JS shell with meta organizer proof: 50-65
   if (ctx.isJsShell) {
     return Math.max(50, Math.min(finalScore, 65));
-  }
-
-  // Stale organizer site: 60-72
-  if (ctx.isStaleOnly) {
-    return Math.max(60, Math.min(finalScore, 72));
   }
 
   // Brand fallback organizer caps at 88
@@ -278,6 +284,11 @@ export function capScoreByTypeAndNotes(
     finalScore = 84;
   } else if ((ctx.hasSingleEventOnly || ctx.hasHqCity === false) && finalScore > 90) {
     finalScore = 90;
+  }
+
+  // Heuristic mode max score is strictly 92
+  if (ctx.isHeuristicMode && finalScore > 92) {
+    return 92;
   }
 
   return Math.min(finalScore, 95);
@@ -501,6 +512,7 @@ export function resolveOrganizerName(
   // Brand fallback: ONLY when recurring B2B event proof exists AND clean brand matches site/email domain!
   if (opts.allowBrandFallback) {
     const rawBrand = (scrape.ogSiteName || cleanTitleName(siteTitle, domain) || "")
+      .split(/\s*(?:\||–|—|-|:)\s*/)[0]
       .replace(/\b20\d{2}(?:\s*[-–]\s*\d{2,4})?\b/g, "")
       .replace(/\s+/g, " ")
       .replace(/^[\s|–—•:-]+|[\s|–—•:-]+$/g, "")
@@ -516,8 +528,8 @@ export function resolveOrganizerName(
     });
     if (
       rawBrand.length >= 2 &&
-      rawBrand.length <= 55 &&
-      !/^(home|welcome|index|official|main|untitled)$/i.test(rawBrand) &&
+      rawBrand.length <= 45 &&
+      !/^(home|welcome|index|official|main|untitled|about us|contact us|menu|login|register)$/i.test(rawBrand) &&
       (matchesSite || matchesEmail)
     ) {
       return { name: rawBrand, verified: true, source: "brand" };
@@ -623,9 +635,9 @@ function classifyHeuristic(
   scrape: ScrapeResult,
   signals: ReturnType<typeof detectSignals>
 ): Omit<AnalyzedRow, "id" | "processedAt" | "providerUsed"> {
-  const hqCity = scrape.hqCity ?? scrape.city ?? "";
+  const hqCity = normalizeCityName(scrape.hqCity ?? scrape.city ?? "");
   const hqState = scrape.hqState ?? scrape.state ?? "";
-  const hqCountry = scrape.hqCountry ?? scrape.country ?? "";
+  const hqCountry = normalizeCountryName(scrape.hqCountry ?? scrape.country ?? "");
   const hqAddress = scrape.hqAddress ?? scrape.address ?? "";
   const baseLocation = {
     address: hqAddress,
@@ -910,9 +922,10 @@ function classifyHeuristic(
     isVenuePlusOrganizer: isCanonicalVenuePlus,
     isBrandFallback: organizer.source === "brand",
     hasSingleEventOnly: !hasMultipleShows,
-    hasHqCity: Boolean(hqCity),
+    hasHqCity: Boolean(hqCity && hqCountry),
     isStaleOnly: isStaleOrganizer,
     isJsShell: isJsShellOrganizer,
+    isHeuristicMode: true,
     siteState: scrape.siteState,
   });
 
@@ -1181,7 +1194,7 @@ export function verifyClaimsAgainstScrape(
 
   let city = normalizeCityName(pickVerified(parsed.city, scrape.hqCity || scrape.city, "city", true));
   let state = pickVerified(parsed.state, scrape.hqState || scrape.state, "state", false);
-  let country = pickVerified(parsed.country, scrape.hqCountry || scrape.country, "country", false);
+  let country = normalizeCountryName(pickVerified(parsed.country, scrape.hqCountry || scrape.country, "country", false));
   const address = pickVerified(parsed.address, scrape.hqAddress || scrape.address, "address", false);
 
   // Single-location consistency: if state+country known and city still blank, fill from sole event/address city
@@ -1341,10 +1354,11 @@ export async function classifyWebsite(
       isStallOrVenueOnly: canonicalType === "Stall fabrication" || canonicalType === "Venue",
       isVenuePlusOrganizer,
       isBrandFallback,
-      hasSingleEventOnly: !hasMultipleShows,
-      hasHqCity: Boolean(verified.city),
+      hasSingleEventOnly: !(hasMultipleShows && finalOrgVerified && verified.city && verified.country && signals.hasOwnRegistrationProof),
+      hasHqCity: Boolean(verified.city && verified.country),
       isStaleOnly: isStaleOrganizer,
       isJsShell: isJsShellOrganizer,
+      isHeuristicMode: false,
       siteState: scrape.siteState,
     });
 

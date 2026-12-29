@@ -9,9 +9,11 @@ import {
   verifyClaimsAgainstScrape,
 } from "@/lib/classifier";
 import {
+  cleanLegalEntityName,
   cleanPhone,
   extractOrganizerBlocks,
   normalizeCityName,
+  normalizeCountryName,
   parseScrapeFromHtml,
   rankAndCapPhones,
 } from "@/lib/scraper";
@@ -176,19 +178,40 @@ describe("generic live-validation regressions", () => {
     assert.ok(j2.coOrganizers.some((c) => c.includes("Delta Institute")));
   });
 
-  it("infers HQ city from single office location when no separate venue label exists", () => {
-    const scrape = parseScrapeFromHtml(
+  it("fills HQ from footer/contact address block and never guesses from event city or multi-country branches", () => {
+    const goodHq = parseScrapeFromHtml(
       "https://single-city.example",
       "https://single-city.example",
       200,
       `<html><head><title>City Expo 2027</title></head><body>
-        <p>Annual B2B trade show in Ahmedabad. Book a stall.</p>
-        <footer><p>Email: info@single-city.example | Tel: +91 79 2222 3333</p></footer>
+        <p>Annual B2B trade show. Book a stall.</p>
+        <footer><p>Address: 12 SG Highway, Ahmedabad 380015 | Email: info@single-city.example | Tel: +91 79 2222 3333</p></footer>
       </body></html>`
     );
-    assert.equal(scrape.hqCity, "Ahmedabad");
-    assert.equal(scrape.hqState, "Gujarat");
-    assert.equal(scrape.hqCountry, "India");
+    assert.equal(goodHq.hqCity, "Ahmedabad");
+    assert.equal(goodHq.hqState, "Gujarat");
+    assert.equal(goodHq.hqCountry, "India");
+
+    const eventOnly = parseScrapeFromHtml(
+      "https://event-only.example",
+      "https://event-only.example",
+      200,
+      `<html><head><title>Event Expo 2027</title></head><body>
+        <p>Annual B2B trade show in Ahmedabad. Book a stall.</p>
+        <footer><p>Email: info@event-only.example</p></footer>
+      </body></html>`
+    );
+    assert.equal(eventOnly.hqCity, "");
+
+    const multiOffice = parseScrapeFromHtml(
+      "https://multi-office.example",
+      "https://multi-office.example",
+      200,
+      `<html><head><title>Global Shows</title></head><body>
+        <footer><p>New Delhi, India | New York, USA | Dubai, UAE</p></footer>
+      </body></html>`
+    );
+    assert.equal(multiOffice.hqCity, "");
   });
 
   it("ranks footer/contact emails first, excludes exhibitor/qq.com spam, and caps at 4", () => {
@@ -314,5 +337,62 @@ describe("generic live-validation regressions", () => {
     assert.equal(normalizeCityName("Madras"), "Chennai");
     assert.equal(normalizeCityName("Calcutta"), "Kolkata");
     assert.equal(normalizeCityName("Greater Noida"), "Greater Noida");
+    assert.equal(normalizeCountryName("IN"), "India");
+    assert.equal(normalizeCountryName("AE"), "UAE");
+    assert.equal(normalizeCountryName("GB"), "UK");
+    assert.equal(normalizeCountryName("US"), "USA");
+    assert.equal(normalizeCountryName("MY"), "Malaysia");
+  });
+
+  it("strips nav words, repeated group prefixes, and rejects nav-polluted organizer names", () => {
+    assert.equal(
+      cleanLegalEntityName("Home About Us Upcoming Exhibitions Life at Co News Alpha Media Private Limited"),
+      "Alpha Media Private Limited"
+    );
+    assert.equal(
+      cleanLegalEntityName("Us Connect With Us Copyright 2022 - Beta Trade India Private Limited"),
+      "Beta Trade India Private Limited"
+    );
+    assert.equal(
+      cleanLegalEntityName("ACME GROUP Acme Trade Fair & Events Private Limited"),
+      "Acme Trade Fair & Events Private Limited"
+    );
+    assert.equal(
+      cleanLegalEntityName("INDIA Gamma Media Concepts Pvt Ltd"),
+      "Gamma Media Concepts Pvt Ltd"
+    );
+    assert.equal(cleanLegalEntityName("Home About Us The Widget Forum"), "The Widget Forum");
+    assert.equal(cleanLegalEntityName("Widget Contact Us Login Forum"), "");
+  });
+
+  it("strips brand tagline after dash and enforces heuristic <=92 & Association <=84 caps", async () => {
+    const scrape = parseScrapeFromHtml(
+      "https://megashow.example",
+      "https://megashow.example",
+      200,
+      `<html><head><title>MegaShow - B2B Hardware Exhibition</title></head><body>
+        <p>B2B trade show 2027. Book your stall. Exhibitor registration open. Upcoming exhibitions.</p>
+        <footer><p>Email: info@megashow.example | Address: 10 Main Rd, Pune 411034</p></footer>
+      </body></html>`
+    );
+    const brand = resolveOrganizerName(scrape, { allowBrandFallback: true });
+    assert.equal(brand.name, "MegaShow");
+
+    assert.equal(capScoreByTypeAndNotes(95, "Organizer (trade show)", "", { isHeuristicMode: true }), 92);
+    assert.equal(capScoreByTypeAndNotes(95, "Association (also organizes)", "", { isHeuristicMode: false }), 84);
+  });
+
+  it("drops unrelated third-party emails when 2+ organizer/site emails exist", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://org-site.example",
+      "https://org-site.example",
+      200,
+      `<html><head><title>Org Site Expo</title></head><body>
+        <footer>
+          <p>info@org-site.example | sales@org-site.example | partner@othercorp.example | booth@thirdparty.example</p>
+        </footer>
+      </body></html>`
+    );
+    assert.deepEqual(scrape.emails, ["info@org-site.example", "sales@org-site.example"]);
   });
 });

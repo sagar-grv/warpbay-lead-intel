@@ -297,6 +297,68 @@ const UNRELATED_FREE_EMAIL_DOMAINS = new Set([
   "foxmail.com",
 ]);
 
+export function normalizeCountryName(raw: string): string {
+  const s = (raw || "").trim();
+  if (!s) return "";
+  const isoMap: Record<string, string> = {
+    in: "India",
+    ind: "India",
+    india: "India",
+    ae: "UAE",
+    uae: "UAE",
+    "united arab emirates": "UAE",
+    gb: "UK",
+    uk: "UK",
+    "united kingdom": "UK",
+    england: "UK",
+    us: "USA",
+    usa: "USA",
+    "united states": "USA",
+    "united states of america": "USA",
+    my: "Malaysia",
+    malaysia: "Malaysia",
+    sg: "Singapore",
+    singapore: "Singapore",
+    de: "Germany",
+    germany: "Germany",
+    fr: "France",
+    france: "France",
+    nl: "Netherlands",
+    netherlands: "Netherlands",
+    au: "Australia",
+    australia: "Australia",
+    ca: "Canada",
+    canada: "Canada",
+    sa: "Saudi Arabia",
+    "saudi arabia": "Saudi Arabia",
+    qa: "Qatar",
+    qatar: "Qatar",
+    th: "Thailand",
+    thailand: "Thailand",
+    id: "Indonesia",
+    indonesia: "Indonesia",
+    hk: "Hong Kong",
+    "hong kong": "Hong Kong",
+    gh: "Ghana",
+    ghana: "Ghana",
+    cn: "China",
+    china: "China",
+    jp: "Japan",
+    japan: "Japan",
+    it: "Italy",
+    italy: "Italy",
+    es: "Spain",
+    spain: "Spain",
+    bh: "Bahrain",
+    bahrain: "Bahrain",
+    om: "Oman",
+    oman: "Oman",
+    kw: "Kuwait",
+    kuwait: "Kuwait",
+  };
+  return isoMap[s.toLowerCase()] || s;
+}
+
 export function normalizeCityName(raw: string): string {
   const s = (raw || "").trim();
   if (!s) return "";
@@ -615,18 +677,53 @@ export function extractAddressCandidates(
 }
 
 const LEGAL_ENTITY_CLEAN_RE =
-  /^[©®™\s]+|^copyright\s*|^\(c\)\s*|^\d{4}\s*[-–—|•:]?\s*|all rights?\s+reserved.*$|privacy\s+policy.*$|terms\s*(&|and)?\s*conditions.*$|powered by.*$|designed by.*$|developed by.*$|website by.*$/gi;
+  /^[©®™\s]+|^copyright\s*(?:20\d{2}\s*[-–—]?\s*)?|\(c\)\s*|^\d{4}\s*[-–—|•:]?\s*|all rights?\s+reserved.*$|privacy\s+policy.*$|terms\s*(&|and)?\s*conditions.*$|powered by.*$|designed by.*$|developed by.*$|website by.*$/gi;
+
+const NAV_PREFIX_RE =
+  /^(?:home|about(?:\s+us)?|contact(?:\s+us)?|menu|login|register|sign\s+in|connect\s+with\s+us|us\s+connect\s+with\s+us|upcoming\s+(?:exhibitions?|events?|shows?)|life\s+at\s+\S+|news|events?|gallery|blog|exhibitor\s+list|visitor\s+registration|quick\s+links|useful\s+links|organized\s+by|organised\s+by|one\s+of\s+the\s+leading\s+exhibition\s+compan(?:y|ies)|leading\s+exhibition\s+compan(?:y|ies))\s*[-–—:|•]?\s*/i;
+
+const NAV_FORBIDDEN_RE =
+  /\b(?:home|about\s+us|contact\s+us|menu|login|register|exhibitor\s+list|connect\s+with\s+us)\b/i;
 
 export function cleanLegalEntityName(raw: string): string {
-  const cleaned = raw
+  let cleaned = raw
     .replace(LEGAL_ENTITY_CLEAN_RE, "")
     .replace(/^(?:co-?|jointly\s+)?(?:organi[sz]ed|managed|presented|hosted)\s+by\s*[:\-–—]?\s*/i, "")
     .replace(/\s+/g, " ")
     .replace(/^[\s.,|•–—:-]+/g, "")
+    .trim();
+
+  // Strip repeated nav prefixes (e.g. "Home About Us Upcoming Exhibitions Life at X News ACME Pvt Ltd")
+  for (let i = 0; i < 6; i++) {
+    const next = cleaned.replace(NAV_PREFIX_RE, "").trim();
+    if (next === cleaned) break;
+    cleaned = next;
+  }
+
+  // Strip leading lone country/generic word prefix before an entity (e.g. "INDIA Acme Media Concepts Pvt Ltd")
+  cleaned = cleaned.replace(/^(?:INDIA|ASIA|GLOBAL|US)\s+(?=[A-Z][a-z])/, "").trim();
+  // Strip repeated copyright marker left mid-string (e.g. "Us ... Copyright 2022 - Entity Ltd")
+  const afterCopy = cleaned.match(/copyright\s*(?:20\d{2}\s*)?[-–—:]\s*(.+)$/i);
+  if (afterCopy && afterCopy[1]) cleaned = afterCopy[1].trim();
+  // Strip leading uppercase group prefix duplicated immediately after ("ACME GROUP Acme Trade Fair Ltd")
+  const dupGroup = cleaned.match(/^([A-Z][A-Z0-9&]{2,18})\s+(?:GROUP|HOLDINGS?)\s+([A-Z][A-Za-z0-9&.'\s-]{5,})$/);
+  if (dupGroup && dupGroup[2].toLowerCase().includes(dupGroup[1].toLowerCase().slice(0, 4))) {
+    cleaned = dupGroup[2].trim();
+  }
+  // If an explicit "Pvt Ltd / Ltd / LLP / Inc / GmbH" appears after noise words like "Company", take the entity phrase
+  const afterNoise = cleaned.match(/(?:compan(?:y|ies)|events?|exhibitions?|shows?)\s+([A-Z][A-Za-z0-9&.'\s-]{2,55}\s+(?:Pvt\.?\s*Ltd\.?|Private\s+Limited|Ltd\.?|Limited|LLP|Inc\.?|GmbH))$/i);
+  if (afterNoise && afterNoise[1] && NAV_FORBIDDEN_RE.test(cleaned)) {
+    cleaned = afterNoise[1].trim();
+  }
+
+  cleaned = cleaned
+    .replace(/^[\s.,|•–—:-]+/g, "")
     .replace(/[\s,|•–—:-]+$/g, "")
     .replace(/(?<!\b(?:Pvt|Ltd|Inc|Co|Corp|No))\.+$/i, "")
     .trim();
-  if (!cleaned || cleaned.length < 2 || cleaned.length > 100) return "";
+
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 90) return "";
+  if (NAV_FORBIDDEN_RE.test(cleaned)) return "";
   if (/^(gmail|yahoo|outlook|hotmail|home|welcome|index|official website|your website)$/i.test(cleaned)) {
     return "";
   }
@@ -1135,28 +1232,46 @@ function rankAndCapEmails(
     .split(/[^a-z0-9]+/)
     .filter((t) => t.length >= 3 && !/^(pvt|ltd|private|limited|llp|inc|group|events|india|global|the|and)$/.test(t));
   const unique = Array.from(new Set(emails.map((e) => e.toLowerCase())));
-  const scoreEmail = (em: string): number => {
-    const src = emailSources[em] || "homepage";
+  const classifyDomain = (em: string) => {
     const dom = getRootDomain(em);
     const isFree = FREE_EMAIL_DOMAINS.has(dom) || UNRELATED_FREE_EMAIL_DOMAINS.has(dom);
-    const isTrustedSrc = src === "footer" || src === "contact" || src === "privacy" || src === "json-ld";
     const matchesOrg = !isFree && orgTokens.some((t) => dom.includes(t));
     const matchesSite = !isFree && dom === siteRoot;
+    return { dom, isFree, matchesOrg, matchesSite };
+  };
+
+  // Count primary organizer/site emails; if >= 2 exist, drop unrelated third-party/partner domains
+  const primaryCount = unique.filter((em) => {
+    const d = classifyDomain(em);
+    return !d.isFree && (d.matchesOrg || d.matchesSite);
+  }).length;
+
+  const filtered =
+    primaryCount >= 2
+      ? unique.filter((em) => {
+          const d = classifyDomain(em);
+          return d.matchesOrg || d.matchesSite;
+        })
+      : unique;
+
+  const scoreEmail = (em: string): number => {
+    const src = emailSources[em] || "homepage";
+    const d = classifyDomain(em);
+    const isTrustedSrc = src === "footer" || src === "contact" || src === "privacy" || src === "json-ld";
 
     let rank = 0;
     if (isTrustedSrc) rank += 40;
     else if (src === "about") rank += 25;
-    if (matchesOrg) rank += 20;
-    if (matchesSite) rank += 15;
-    else if (!isFree) rank += 8; // parent / partner org domain
-    if (isFree) rank -= 30;
-    // Slightly prefer general organizer inboxes over personal/unrelated ones
+    if (d.matchesOrg) rank += 25;
+    if (d.matchesSite) rank += 20;
+    else if (!d.isFree) rank += 5; // other corporate / partner domain
+    if (d.isFree) rank -= 30;
     if (/^(info|contact|enquiry|inquiry|sales|expo|exhibition|conference|summit|marketing|hello|admin|desk|partnerships|support)@/i.test(em)) {
       rank += 5;
     }
     return rank;
   };
-  return unique.sort((a, b) => scoreEmail(b) - scoreEmail(a)).slice(0, max);
+  return filtered.sort((a, b) => scoreEmail(b) - scoreEmail(a)).slice(0, max);
 }
 
 export function normalizePhoneDisplay(raw: string, country: string): string {
@@ -1553,51 +1668,53 @@ export function parseScrapeFromHtml(
       }
     }
   }
+  // Derive HQ city/state/country STRICTLY from verified HQ address/JSON-LD/footer-single-office evidence
+  // NEVER guess HQ from body mentions, event edition city, news/speaker text, or multi-office first branch!
   const venueLoc = venueSnippet ? extractLocationHints(venueSnippet) : { city: "", state: "", country: "" };
   const eventCity = normalizeCityName(jsonLd.eventCity || venueCandidate?.city || venueLoc.city || "");
   const eventState = jsonLd.eventState || venueCandidate?.state || venueLoc.state || "";
-  const eventCountry = jsonLd.eventCountry || venueCandidate?.country || venueLoc.country || "";
+  const eventCountry = normalizeCountryName(jsonLd.eventCountry || venueCandidate?.country || venueLoc.country || "");
 
-  // Derive HQ city/state/country from HQ evidence + single-location inference (never default to India!)
-  const footerFallbackLoc = extractLocationHints(footerText);
-  const bodyFallbackLoc = extractLocationHints(bodyText);
-  const phoneCountry = inferCountryFromPhone(allPhones);
+  const footerHasMultipleCountries = (() => {
+    const countries = new Set<string>();
+    for (const h of LOCATION_HINTS) {
+      if (h.pattern.test(footerText)) countries.add(h.country);
+    }
+    return countries.size >= 2;
+  })();
+  const footerHasExplicitHqLabel = /\b(registered\s+office|head\s+office|corporate\s+office|headquarters|\bhq\b|secretariat)\b/i.test(footerText);
+  const footerHasAddressLabel =
+    footerHasExplicitHqLabel || /\b(?:office\s+)?address\s*[:\-]/i.test(footerText);
+  const footerFallbackLoc =
+    !footerHasMultipleCountries || footerHasExplicitHqLabel
+      ? extractLocationHints(footerText)
+      : { city: "", state: "", country: "", address: "" };
+  const phoneCountry = normalizeCountryName(inferCountryFromPhone(allPhones));
   const hqAddress = bestHq?.address || jsonLd.address || "";
   let hqCity = normalizeCityName(
     bestHq?.city ||
       jsonLd.city ||
-      footerFallbackLoc.city ||
+      (footerFallbackLoc.address || footerHasAddressLabel ? footerFallbackLoc.city : "") ||
       ""
   );
   let hqState =
     bestHq?.state ||
     jsonLd.state ||
-    footerFallbackLoc.state ||
+    (footerFallbackLoc.address || footerHasAddressLabel ? footerFallbackLoc.state : "") ||
     "";
-  let hqCountry =
+  let hqCountry = normalizeCountryName(
     bestHq?.country ||
-    jsonLd.country ||
-    footerFallbackLoc.country ||
-    phoneCountry ||
-    "";
+      jsonLd.country ||
+      (footerFallbackLoc.address || footerHasAddressLabel ? footerFallbackLoc.country : "") ||
+      (footerHasMultipleCountries ? "" : phoneCountry) ||
+      ""
+  );
 
-  // Single-location inference: if HQ city is blank and either (a) state is known with one city on site,
-  // or (b) contact/footer gave email/phone + exactly one city not labeled as a separate venue, fill HQ!
-  if (!hqCity) {
-    if (hqState && bodyFallbackLoc.city && bodyFallbackLoc.state.toLowerCase() === hqState.toLowerCase()) {
-      hqCity = normalizeCityName(bodyFallbackLoc.city);
-      if (!hqCountry && bodyFallbackLoc.country) hqCountry = bodyFallbackLoc.country;
-    } else if (hqState && eventCity && eventState.toLowerCase() === hqState.toLowerCase()) {
-      hqCity = normalizeCityName(eventCity);
-      if (!hqCountry && eventCountry) hqCountry = eventCountry;
-    } else if (!eventCity && bodyFallbackLoc.city && (allEmails.length > 0 || allPhones.length > 0)) {
-      const hasSeparateVenueLabel = /\b(venue|held\s+at|taking\s+place\s+at)\b/i.test(bodyText);
-      if (!hasSeparateVenueLabel) {
-        hqCity = normalizeCityName(bodyFallbackLoc.city);
-        if (!hqState && bodyFallbackLoc.state) hqState = bodyFallbackLoc.state;
-        if (!hqCountry && bodyFallbackLoc.country) hqCountry = bodyFallbackLoc.country;
-      }
-    }
+  // If inferred HQ city (without an explicit HQ/registered/corporate/contact address) equals the event edition city, clear HQ city!
+  const hasStrongHqProof = Boolean(bestHq?.address || jsonLd.address || footerHasExplicitHqLabel);
+  if (hqCity && eventCity && !hasStrongHqProof && hqCity.toLowerCase() === eventCity.toLowerCase()) {
+    hqCity = "";
+    hqState = "";
   }
 
   // Domain vs Footer/Contact Email mismatch check (ignores subdomains & free providers!)
