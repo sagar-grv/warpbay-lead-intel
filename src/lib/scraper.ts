@@ -57,6 +57,9 @@ async function fetchWithCurlCffi(
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+const ALT_USER_AGENT =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+
 const NOISE_EMAIL_SUBSTRINGS = [
   ".png",
   ".jpg",
@@ -292,8 +295,10 @@ export function cleanEmail(raw: string): string | null {
     return null;
   }
   if (NOISE_EMAIL_SUBSTRINGS.some((s) => email.includes(s))) return null;
-  // Unconditionally drop privacy/data-protection/DPO/legal/compliance/grievance emails even if sole email
+  // Unconditionally drop privacy/data-protection/DPO/legal/compliance/grievance/hostmaster/postmaster/abuse emails even if sole email
   if (HARD_DROP_EMAIL_RE.test(email)) return null;
+  // Reject malformed double-domain emails (e.g. name@site.com.other.com)
+  if (EMBEDDED_DOUBLE_DOMAIN_RE.test(hostPart)) return null;
   // Drop placeholder emails on free-mail or dummy domains
   if (
     PLACEHOLDER_FREE_EMAIL_RE.test(email) &&
@@ -306,7 +311,10 @@ export function cleanEmail(raw: string): string | null {
 }
 
 export const HARD_DROP_EMAIL_RE =
-  /^(?:privacy|privacy[-_.]?policy|dataprotection|data[-_.]?protection|data[-_.]?privacy|dataprivacyofficer|protecciondedatos|dpo|gdpr|legal|compliance|grievance|abuse|postmaster|noreply|no-reply|donotreply|do-not-reply|mailer-daemon)/i;
+  /^(?:privacy|privacy[-_.]?policy|dataprotection|data[-_.]?protection|data[-_.]?privacy|dataprivacyofficer|protecciondedatos|dpo|gdpr|legal|compliance|grievance|abuse|postmaster|hostmaster|noreply|no-reply|donotreply|do-not-reply|mailer-daemon)/i;
+
+const EMBEDDED_DOUBLE_DOMAIN_RE =
+  /\.(?:com|in|org|net|co|io|ai|de|uk|us|ae|sa)\.[a-z0-9-]+\.(?:com|in|org|net|co|io|ai|de|uk|us|ae|sa)$/i;
 
 export const PLACEHOLDER_FREE_EMAIL_RE =
   /^(abc|abcd|xyz|test|testing|demo|sample|example|yourname|your\.name|name|user|placeholder|dummy|fake|johndoe|john\.doe|janedoe|temp)@/i;
@@ -684,11 +692,18 @@ export function sanitizeAddress(raw: string): string {
   ) {
     return "";
   }
-  // Reject form text ("Message Submit", "First Name", etc.) & news story sentences
+  // Reject form text ("Message Submit", "Primary Sector", "Register Now", etc.), Mail to us, event date/venue text & news sentences
   if (
-    /\b(message\s+submit|submit\s+message|first\s+name|last\s+name|your\s+message|full\s+name|phone\s+number|email\s+address|privacy\s+consent|subscribe\s+now|read\s+more|published\s+on|posted\s+on|breaking\s+news|press\s+release|according\s+to|reported\s+that|announced\s+today|has\s+announced|have\s+announced|was\s+launched|is\s+pleased\s+to)\b/i.test(
+    /\b(message\s+submit|submit\s+message|first\s+name|last\s+name|your\s+message|full\s+name|phone\s+number|email\s+address|privacy\s+consent|subscribe\s+now|read\s+more|published\s+on|posted\s+on|breaking\s+news|press\s+release|according\s+to|reported\s+that|announced\s+today|has\s+announced|have\s+announced|was\s+launched|is\s+pleased\s+to|mail\s+to\s+us|register\s+now|primary\s+sector|select\s+your\s+sector|company\s*\/\s*organization|organization\s+type|job\s+title|work\s+email|\bmobile\b)\b/i.test(
       cleaned
     )
+  ) {
+    return "";
+  }
+  // Reject event date + venue lines masquerading as HQ addresses (unless labeled HQ/Registered/Head Office)
+  if (
+    !/\b(registered\s+office|head\s+office|corporate\s+office|headquarters|\bhq\b)\b/i.test(cleaned) &&
+    /\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+20\d{2}\b/i.test(cleaned)
   ) {
     return "";
   }
@@ -826,7 +841,7 @@ const LEGAL_ENTITY_CLEAN_RE =
   /^[©®™\s]+|^copyright\s*(?:20\d{2}\s*[-–—]?\s*)?|\(c\)\s*|^\d{4}\s*[-–—|•:]?\s*|all rights?\s+reserved.*$|privacy\s+policy.*$|terms\s*(&|and)?\s*conditions.*$|powered by.*$|designed by.*$|developed by.*$|website by.*$/gi;
 
 const NAV_PREFIX_RE =
-  /^(?:home|about(?:\s+us)?|contact(?:\s+us)?|menu|login|register|sign\s+in|connect\s+with\s+us|us\s+connect\s+with\s+us|upcoming\s+(?:exhibitions?|events?|shows?)|life\s+at\s+\S+|news|events?|gallery|blog|exhibitor\s+list|visitor\s+registration|quick\s+links|useful\s+links|organized\s+by|organised\s+by|one\s+of\s+the\s+leading\s+exhibition\s+compan(?:y|ies)|leading\s+exhibition\s+compan(?:y|ies))\s*[-–—:|•]?\s*/i;
+  /^(?:home|about(?:\s+us)?|contact(?:\s+us)?|menu|login|register|sign\s+in|connect\s+with\s+us|us\s+connect\s+with\s+us|upcoming\s+(?:exhibitions?|events?|shows?)|life\s+at\s+\S+|news|events?|gallery|blog|exhibitor\s+list|visitor\s+registration|quick\s+links|useful\s+links|organized\s+by|organised\s+by|one\s+of\s+the\s+leading\s+exhibition\s+compan(?:y|ies)|leading\s+exhibition\s+compan(?:y|ies))(?:\s+|[-–—:|•]+)\s*/i;
 
 const NAV_FORBIDDEN_RE =
   /\b(?:home|about\s+us|contact\s+us|menu|login|register|exhibitor\s+list|connect\s+with\s+us)\b/i;
@@ -886,6 +901,26 @@ export function cleanLegalEntityName(raw: string): string {
     "$1"
   );
 
+  // Strip leading prepositions (e.g. "At Alpha Trade Fair Pvt. Ltd" -> "Alpha Trade Fair Pvt. Ltd")
+  cleaned = cleaned.replace(/^(?:at|by|from|for|to|of|with|in|on|via)\s+(?=[A-Z])/i, "").trim();
+
+  // Strip repeated short tagline phrases ending in periods before a legal entity
+  // (e.g. "Exhibitions. Connections. Opportunities. Alpha Expos Pvt. Ltd." -> "Alpha Expos Pvt. Ltd.")
+  const taglinePrefixMatch = cleaned.match(
+    /^(?:[A-Z][A-Za-z0-9&-]{2,20}\.\s+){2,}([A-Z][A-Za-z0-9&.'\s-]{2,55}\s+(?:Pvt\.?\s*Ltd\.?|Private\s+Limited|Ltd\.?|Limited|LLP|Inc\.?|LLC|GmbH|PLC|Corp\.?))$/
+  );
+  if (taglinePrefixMatch && taglinePrefixMatch[1]) {
+    cleaned = taglinePrefixMatch[1].trim();
+  }
+
+  // Strip leading generic heading/tagline prefixes before a proper legal entity name
+  cleaned = cleaned
+    .replace(
+      /^(?:focused\s+exhibitions?\s+(?:and|&)\s+trade\s+shows?|exhibitions?\s+(?:and|&)\s+trade\s+shows?|upcoming\s+exhibitions?\s+(?:and|&)\s+events?|leading\s+b2b\s+exhibitions?)\s+(?=[A-Z])/i,
+      ""
+    )
+    .trim();
+
   // Strip trailing honorifics / title fragments and dangling single-letter initials
   for (let i = 0; i < 2; i++) {
     const next = cleaned
@@ -903,8 +938,46 @@ export function cleanLegalEntityName(raw: string): string {
     .trim();
 
   if (!cleaned || cleaned.length < 2 || cleaned.length > 90) return "";
+  // Reject names shorter than 4 chars unless uppercase acronym (2-3 chars)
+  if (cleaned.length < 4 && !/^[A-Z]{2,3}$/.test(cleaned)) return "";
+  // Reject single lowercase fragment words or clipped lowercase starts
+  if (/^[a-z]+$/.test(cleaned) || /^[a-z]{2,}\s+/.test(cleaned)) return "";
+  // Reject book/author/recommended/conference-heading concatenations
+  if (
+    /\b(?:recommended\s+by|book\s+recommended|conference\s*(?:&|and)\s*exposition\s+book|\bauthor\b|\bbook\b)\b/i.test(
+      cleaned
+    ) ||
+    (/\b(?:recommended|past|partnered|advisory|videos|clients|feedback)\b/i.test(cleaned) &&
+      /\b(?:by|council|events?|book|conference|exposition|show|expo|summit)\b/i.test(cleaned))
+  ) {
+    return "";
+  }
   if (NAV_FORBIDDEN_RE.test(cleaned)) return "";
   if (BUILDING_SOCIETY_RE.test(cleaned)) return "";
+  // Reject sentence/bio fragments containing verbs or committee/chamber bio phrases
+  if (
+    /\b(spearheaded|headquartered|founded\s+(?:in|by)|led\s+by|member\s+of|committee|chamber\s+bio|established\s+in|known\s+for|dedicated\s+to|committed\s+to|strives\s+to|aims\s+to|we\s+are|our\s+mission|in\s+order\s+to|based\s+in|located\s+in|operating\s+in|serves\s+as|acts\s+as)\b/i.test(
+      cleaned
+    )
+  ) {
+    return "";
+  }
+  // Reject navigation/heading concatenations containing >= 3 nav tokens or repeated Solutions / training-nav phrases
+  const navTokenMatches = cleaned.match(
+    /\b(overview|our\s+team|our\s+journey|services|videos|our\s+clients|feedback|books|marketing|mailshots|newsletter|sponsorship|articles|social\s+media|alliances|home|about|contact|gallery|careers?|events?|blog|news|press|media|downloads?|resources?|faq|privacy|terms|meetings?|solutions?|advisory\s+council|past\s+partnered|more\s+training)\b/gi
+  );
+  if (navTokenMatches && new Set(navTokenMatches.map((t) => t.toLowerCase())).size >= 3) {
+    return "";
+  }
+  const solutionHits = cleaned.match(/\bsolutions?\b/gi);
+  if (
+    (solutionHits && solutionHits.length >= 2) ||
+    /\b(virtual\s+meeting\s+solutions|meeting\s+marketing\s+solutions|more\s+training|past\s+partnered\s+events|advisory\s+council|focused\s+exhibitions\s+and\s+trade\s+shows)\b/i.test(
+      cleaned
+    )
+  ) {
+    return "";
+  }
   // Reject form labels, dropdown text, GF500/MNC/PLC lists, generic product descriptors, dept function suffixes, and truncated generic legal names
   if (
     /\b(company\s+type|select\s+(?:a|an|one|option|country|city|type|category)|choose\s+(?:an?\s+)?option|gf\s*500|\bmnc\b|please\s+select|dropdown|submit\s+form|all\s+categories|sort\s+by|filter\s+by)\b/i.test(
@@ -1136,7 +1209,13 @@ const MAX_REDIRECT_HOPS = 5;
 async function fetchWithTimeout(
   url: string,
   timeoutMs: number,
-  options: { maxBytes?: number; adaptive?: boolean; allowXml?: boolean } = {}
+  options: {
+    maxBytes?: number;
+    adaptive?: boolean;
+    allowXml?: boolean;
+    userAgent?: string;
+    acceptLanguage?: string;
+  } = {}
 ): Promise<{ status: number; finalUrl: string; html: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1152,11 +1231,11 @@ async function fetchWithTimeout(
         redirect: "manual",
         signal: controller.signal,
         headers: {
-          "User-Agent": USER_AGENT,
+          "User-Agent": options.userAgent || USER_AGENT,
           Accept: options.allowXml
             ? "application/xml,text/xml;q=0.9,*/*;q=0.5"
             : "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-          "Accept-Language": "en-US,en;q=0.9",
+          "Accept-Language": options.acceptLanguage || "en-US,en;q=0.9",
           "Cache-Control": "no-cache",
         },
       });
@@ -2070,9 +2149,19 @@ export function parseScrapeFromHtml(
       : "";
   const isGlobalParent = (name: string) => /\b(plc|gmbh|ag|nv|sa)\b/i.test(name);
 
-  // Organizer hierarchy resolution (Priority 3) — copyright entity alone does not override explicit/contact/about!
+  // Organizer hierarchy resolution (Priority 3) — copyright/designed-by/powered-by NEVER become Organizer Name alone!
   const footerLegalClean = cleanLegalEntityName(footerOrg.legalEntities[0] || "");
-  const copyrightClean = cleanLegalEntityName(copyrightText);
+  const isCopyrightOnlyFooter =
+    Boolean(footerLegalClean) &&
+    Boolean(copyrightText) &&
+    copyrightText.toLowerCase().includes(footerLegalClean.toLowerCase().slice(0, 10)) &&
+    !explicitOrganizer &&
+    !mismatchedDomains.size &&
+    !/\b(organi[sz]ed|presented|hosted|managed)\b/i.test(footerText) &&
+    !allEmails.some((e) => {
+      const tok = footerLegalClean.toLowerCase().split(/\s+/)[0] || "";
+      return tok.length >= 4 && getRootDomain(e).includes(tok);
+    });
   let organizerCandidate = "";
   let organizerEvidenceSource: ScrapeResult["organizerEvidenceSource"] = "";
 
@@ -2085,7 +2174,11 @@ export function parseScrapeFromHtml(
   } else if (explicitOrganizer) {
     organizerCandidate = explicitOrganizer;
     organizerEvidenceSource = "explicit";
-  } else if (footerLegalClean && /\b(pvt|ltd|limited|llp|inc|gmbh|plc|council|association|federation|confederation|forum|society|foundation|chamber)\b/i.test(footerLegalClean)) {
+  } else if (
+    footerLegalClean &&
+    !isCopyrightOnlyFooter &&
+    /\b(pvt|ltd|limited|llp|inc|gmbh|plc|council|association|federation|confederation|forum|society|foundation|chamber)\b/i.test(footerLegalClean)
+  ) {
     organizerCandidate = footerLegalClean;
     organizerEvidenceSource = "footer_legal";
   } else if (assocHouseEntity) {
@@ -2097,13 +2190,22 @@ export function parseScrapeFromHtml(
   } else if (aboutLegalName) {
     organizerCandidate = cleanLegalEntityName(aboutLegalName);
     organizerEvidenceSource = organizerCandidate ? "about" : "";
-  } else if (copyrightClean && /\b(pvt|ltd|limited|llp|inc|gmbh|plc|council|association|federation|confederation|forum|society|foundation|chamber)\b/i.test(copyrightClean)) {
-    organizerCandidate = copyrightClean;
-    organizerEvidenceSource = "footer_legal";
   } else if (mismatchedDomains.size > 0) {
     const extDom = Array.from(mismatchedDomains)[0];
     organizerCandidate = extDom;
     organizerEvidenceSource = "email_domain";
+  }
+
+  // Joint organizer preservation: up to 3 entities separated by semicolons when explicitly co-/jointly organized
+  const isJointExplicit =
+    Boolean(organizerCandidate) &&
+    coOrganizers.length > 0 &&
+    /\b(jointly|co-?organi[sz]ed|in\s+association\s+with|\band\b)/i.test(explicitRaw || "");
+  if (isJointExplicit) {
+    const nonParentCo = coOrganizers.filter((c) => !/^Parent:/i.test(c) && cleanLegalEntityName(c));
+    if (nonParentCo.length > 0) {
+      organizerCandidate = [organizerCandidate, ...nonParentCo].slice(0, 3).join("; ");
+    }
   }
 
   // Rule 3: If 3+ third-party .gov/.nic emails exist and none match site/org domain, drop matching unowned directory phones too
@@ -2198,10 +2300,15 @@ export function parseScrapeFromHtml(
 export interface VariantFetchDeps {
   lookupDns: (host: string) => Promise<Array<{ address: string }>>;
   lookupDoh?: (host: string) => Promise<boolean>;
-  fetchUrl: (url: string, timeoutMs: number) => Promise<{ status: number; finalUrl: string; html: string }>;
+  fetchUrl: (
+    url: string,
+    timeoutMs: number,
+    headers?: { userAgent?: string; acceptLanguage?: string }
+  ) => Promise<{ status: number; finalUrl: string; html: string }>;
 }
 
 const TLS_ERROR_RE = /CERT_|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME/i;
+const SOCKET_ERROR_RE = /UND_ERR_SOCKET|ECONNRESET|EPIPE|ECONNREFUSED|SOCKET\s+HANG\s+UP|ETIMEDOUT/i;
 
 async function checkPublicDoh(host: string): Promise<boolean> {
   try {
@@ -2229,7 +2336,13 @@ export async function fetchWithVariantFallback(
   deps: VariantFetchDeps = {
     lookupDns: (host) => dns.lookup(host, { all: true }),
     lookupDoh: checkPublicDoh,
-    fetchUrl: (url, ms) => fetchWithTimeout(url, ms, { maxBytes: MAX_HTML_BYTES, adaptive: true }),
+    fetchUrl: (url, ms, hdrs) =>
+      fetchWithTimeout(url, ms, {
+        maxBytes: MAX_HTML_BYTES,
+        adaptive: true,
+        userAgent: hdrs?.userAgent,
+        acceptLanguage: hdrs?.acceptLanguage,
+      }),
   }
 ): Promise<{
   fetched: { status: number; finalUrl: string; html: string } | null;
@@ -2291,29 +2404,58 @@ export async function fetchWithVariantFallback(
     }
   })();
   const pathPart = parsedIn ? `${parsedIn.pathname === "/" ? "" : parsedIn.pathname}${parsedIn.search}` : "";
-  const attempts: string[] = [];
-  for (const h of reachableHosts) {
-    attempts.push(`https://${h}${pathPart}`);
-    attempts.push(`http://${h}${pathPart}`);
+  const primaryHost = reachableHosts[0];
+  const altHost = reachableHosts[1];
+  const plan: Array<{ url: string; userAgent?: string; acceptLanguage?: string; isHttpDowngrade?: boolean }> = [
+    { url: `https://${primaryHost}${pathPart}` },
+  ];
+  if (altHost && altHost !== primaryHost) {
+    plan.push({
+      url: `https://${altHost}${pathPart}`,
+      userAgent: ALT_USER_AGENT,
+      acceptLanguage: "en-GB,en;q=0.9,en-US;q=0.8",
+    });
+  } else {
+    plan.push({
+      url: `https://${primaryHost}${pathPart}`,
+      userAgent: ALT_USER_AGENT,
+      acceptLanguage: "en-GB,en;q=0.9,en-US;q=0.8",
+    });
   }
-  const uniqueAttempts = Array.from(new Set(attempts));
+  plan.push({ url: `http://${primaryHost}${pathPart}`, isHttpDowngrade: true });
+  if (altHost && altHost !== primaryHost) {
+    plan.push({ url: `http://${altHost}${pathPart}`, userAgent: ALT_USER_AGENT, isHttpDowngrade: true });
+  }
 
   let fetched: { status: number; finalUrl: string; html: string } | null = null;
   let lastError = "";
   let sawTlsError = false;
+  let sawSocketError = false;
+  let sawHttpsNetworkFail = false;
   let timedOut = false;
 
-  for (let idx = 0; idx < uniqueAttempts.length; idx++) {
-    const url = uniqueAttempts[idx];
+  for (let idx = 0; idx < plan.length; idx++) {
+    const step = plan[idx];
+    // Only downgrade to http:// when https:// failed at network/TLS level
+    if (step.isHttpDowngrade && !sawHttpsNetworkFail && fetched) continue;
     try {
-      const res = await deps.fetchUrl(url, idx === 0 ? timeoutMs : Math.min(timeoutMs, 3500));
-      fetched = res;
+      const res = await deps.fetchUrl(
+        step.url,
+        idx === 0 ? timeoutMs : Math.min(timeoutMs, 3500),
+        step.userAgent ? { userAgent: step.userAgent, acceptLanguage: step.acceptLanguage } : undefined
+      );
       if (
-        (res.status >= 200 && res.status < 400 && res.html.length > 300) ||
-        res.status === 401 ||
-        res.status === 403 ||
-        res.status === 429
+        !fetched ||
+        ((res.status >= 200 && res.status < 400) && !(fetched.status >= 200 && fetched.status < 400)) ||
+        (res.html.length > fetched.html.length && res.status < 400)
       ) {
+        fetched = res;
+      }
+      if (res.status >= 200 && res.status < 400 && res.html.length > 300) {
+        break;
+      }
+      // On 403 or 503, continue to retry once with alternate host / second browser UA
+      if (res.status === 401 || res.status === 429) {
         break;
       }
     } catch (err) {
@@ -2327,13 +2469,16 @@ export async function fetchWithVariantFallback(
           ? String((err.cause as { code: string }).code)
           : "";
       lastError = causeCode && !msg.includes(causeCode) ? `${msg} (${causeCode})` : msg;
+      if (step.url.startsWith("https://")) sawHttpsNetworkFail = true;
       if (TLS_ERROR_RE.test(lastError)) sawTlsError = true;
+      if (SOCKET_ERROR_RE.test(lastError)) sawSocketError = true;
       if (/^Blocked (private|non-HTTP)/i.test(msg)) {
         return { fetched: null, siteStateOverride: "blocked", error: msg };
       }
       if (msg.toLowerCase().includes("abort")) {
         timedOut = true;
-        break;
+        // Allow 1 alternate-host / alt-UA retry on timeout before giving up
+        if (idx >= 1) break;
       }
     }
   }
@@ -2342,7 +2487,7 @@ export async function fetchWithVariantFallback(
     if (timedOut) {
       return { fetched: null, siteStateOverride: "timeout", error: lastError || "Request timed out", timedOut: true };
     }
-    if (sawTlsError) {
+    if (sawTlsError || sawSocketError) {
       return { fetched: null, siteStateOverride: "server_error", error: lastError };
     }
     return { fetched: null, siteStateOverride: "dead", error: lastError || "Could not reach website" };
@@ -2418,6 +2563,25 @@ export async function scrapeWebsite(
   }
 
   if (!fetched) {
+    // At Depth 2/3, if homepage timed out, try /contact, /contact-us, /about, /about-us before final Blocked label
+    if (depth >= 2 && attempt.siteStateOverride === "timeout") {
+      const rescuePaths = ["/contact", "/contact-us", "/about", "/about-us"];
+      const rescueResults = await Promise.allSettled(
+        rescuePaths.map((p) =>
+          fetchWithTimeout(new URL(p, inputUrl).toString(), Math.min(timeoutMs, 2500), {
+            userAgent: ALT_USER_AGENT,
+            acceptLanguage: "en-GB,en;q=0.9,en-US;q=0.8",
+          })
+        )
+      );
+      const okSub = rescueResults
+        .filter((r): r is PromiseFulfilledResult<{ status: number; finalUrl: string; html: string }> => r.status === "fulfilled")
+        .map((r) => r.value)
+        .find((v) => v.status >= 200 && v.status < 400 && v.html.length > 200);
+      if (okSub) {
+        return parseScrapeFromHtml(inputUrl, okSub.finalUrl, okSub.status, okSub.html);
+      }
+    }
     return {
       ...baseResult,
       error: lastError || "Could not reach website",

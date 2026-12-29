@@ -326,7 +326,7 @@ describe("generic live-validation regressions", () => {
     const errEmpty = parseScrapeFromHtml("https://down500.example", "https://down500.example", 500, "");
     const e2 = await classifyWebsite(errEmpty, { provider: "heuristic" });
     assert.equal(e2.type, "Server error (verify)");
-    assert.equal(e2.score, 20);
+    assert.equal(e2.score, 25);
   });
 
   it("normalizes legacy Indian city names and localities cleanly", () => {
