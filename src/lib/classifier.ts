@@ -644,16 +644,20 @@ async function invokeClassificationTarget(
 
 export async function classifyWebsite(
   scrape: ScrapeResult,
-  config: LLMConfig
+  config: LLMConfig,
+  options: { allowServerKeys?: boolean } = {}
 ): Promise<AnalyzedRow> {
+  const allowServerKeys = options.allowServerKeys ?? true;
   const signals = detectSignals(scrape);
   const heuristicBase = classifyHeuristic(scrape, signals);
 
   const baseId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const now = new Date().toISOString();
 
-  const geminiKey = config.geminiApiKey?.trim() || process.env.GEMINI_API_KEY?.trim() || "";
-  const groqKey = config.groqApiKey?.trim() || process.env.GROQ_API_KEY?.trim() || "";
+  const geminiKey =
+    config.geminiApiKey?.trim() || (allowServerKeys ? process.env.GEMINI_API_KEY?.trim() : "") || "";
+  const groqKey =
+    config.groqApiKey?.trim() || (allowServerKeys ? process.env.GROQ_API_KEY?.trim() : "") || "";
 
   const preferredAutoOrder: ConcreteProvider[] | undefined =
     config.provider === "auto"
@@ -662,7 +666,7 @@ export async function classifyWebsite(
         : ["groq", "gemini", "nvidia", "openrouter"]
       : undefined;
 
-  const fallbackPlan = buildFallbackPlan(config, process.env, preferredAutoOrder);
+  const fallbackPlan = buildFallbackPlan(config, process.env, preferredAutoOrder, allowServerKeys);
   const hasAnyKey = fallbackPlan.length > 0;
 
   // Skip LLM only for confirmed for_sale / parked / placeholder pages, heuristic-only mode, or obvious non-organizers.
@@ -730,7 +734,7 @@ Schema:
         : config.provider === "openrouter"
         ? ["openrouter", "gemini", "groq", "nvidia"]
         : ["gemini", "groq", "nvidia", "openrouter"];
-    const rescueTargets = buildFallbackPlan(config, process.env, rescueOrder);
+    const rescueTargets = buildFallbackPlan(config, process.env, rescueOrder, allowServerKeys);
 
     const runRescue = async (): Promise<AnalyzedRow> => {
       try {

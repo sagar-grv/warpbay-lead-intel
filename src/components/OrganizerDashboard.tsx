@@ -114,6 +114,12 @@ export function OrganizerDashboard() {
     nvidia: false,
     openrouter: false,
   });
+  const [authState, setAuthState] = useState({
+    authRequired: false,
+    authConfigured: false,
+    reviewerUnlocked: false,
+  });
+  const [apiNotice, setApiNotice] = useState<string | null>(null);
 
   const [newJobOpen, setNewJobOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -142,6 +148,20 @@ export function OrganizerDashboard() {
   const [selectedRow, setSelectedRow] = useState<{ row: AnalyzedRow; rank: number } | null>(null);
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
 
+  function fetchHealthStatus() {
+    fetch("/api/health")
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.envKeys) setEnvKeys(d.envKeys);
+        setAuthState({
+          authRequired: Boolean(d?.authRequired),
+          authConfigured: Boolean(d?.authConfigured),
+          reviewerUnlocked: Boolean(d?.reviewerUnlocked),
+        });
+      })
+      .catch(() => {});
+  }
+
   useEffect(() => {
     try {
       const savedConfig = localStorage.getItem(STORAGE_CONFIG_KEY);
@@ -162,12 +182,7 @@ export function OrganizerDashboard() {
       }
     });
 
-    fetch("/api/health")
-      .then((r) => r.json())
-      .then((d) => {
-        if (d?.envKeys) setEnvKeys(d.envKeys);
-      })
-      .catch(() => {});
+    fetchHealthStatus();
   }, []);
 
   function toggleTheme() {
@@ -294,6 +309,13 @@ export function OrganizerDashboard() {
             llmConfig,
           }),
         });
+        if (res.status === 429 || res.status === 403 || res.status === 401) {
+          const errJson = await res.json().catch(() => ({}));
+          const msg = errJson.error || `HTTP ${res.status}`;
+          setApiNotice(msg);
+          if (res.status === 429) pauseRef.current = true;
+          throw new Error(msg);
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         return (data.results || []) as AnalyzedRow[];
@@ -798,6 +820,21 @@ export function OrganizerDashboard() {
         </header>
 
         <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-5 py-6 sm:px-7">
+          {apiNotice && (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                <span>{apiNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setApiNotice(null)}
+                className="text-[11px] font-medium text-amber-300 hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {/* Hero Header matching reference */}
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
@@ -1370,6 +1407,8 @@ export function OrganizerDashboard() {
         config={llmConfig}
         onSave={saveConfig}
         envKeys={envKeys}
+        authState={authState}
+        onAuthChange={fetchHealthStatus}
       />
 
       <RowDetailDrawer

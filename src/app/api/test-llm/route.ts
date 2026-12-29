@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { checkSlidingWindowRateLimit, getClientIp, isValidOrigin } from "@/lib/security";
 
 export const runtime = "nodejs";
 
@@ -11,6 +12,17 @@ const TestSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
+    if (!isValidOrigin(req)) {
+      return NextResponse.json({ ok: false, error: "Forbidden origin" }, { status: 403 });
+    }
+    const rl = checkSlidingWindowRateLimit("test-llm", getClientIp(req), 5, 60_000);
+    if (!rl.ok) {
+      return NextResponse.json(
+        { ok: false, error: "Too many key tests. Please wait a minute." },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+      );
+    }
+
     const body = await req.json();
     const parsed = TestSchema.safeParse(body);
     if (!parsed.success) {

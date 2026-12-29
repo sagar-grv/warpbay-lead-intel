@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CheckCircle2, KeyRound, Loader2, ShieldCheck, X, XCircle } from "lucide-react";
+import { CheckCircle2, KeyRound, Loader2, Lock, ShieldCheck, Unlock, X, XCircle } from "lucide-react";
 import { LLMConfig, LLMProvider } from "@/lib/types";
 
 interface SettingsModalProps {
@@ -10,12 +10,25 @@ interface SettingsModalProps {
   config: LLMConfig;
   onSave: (cfg: LLMConfig) => void;
   envKeys: { gemini: boolean; groq: boolean; nvidia?: boolean; openrouter: boolean };
+  authState?: { authRequired: boolean; authConfigured: boolean; reviewerUnlocked: boolean };
+  onAuthChange?: () => void;
 }
 
-export function SettingsModal({ open, onClose, config, onSave, envKeys }: SettingsModalProps) {
+export function SettingsModal({
+  open,
+  onClose,
+  config,
+  onSave,
+  envKeys,
+  authState,
+  onAuthChange,
+}: SettingsModalProps) {
   const [draft, setDraft] = useState<LLMConfig>(config);
   const [testing, setTesting] = useState<"gemini" | "groq" | "nvidia" | "openrouter" | null>(null);
   const [testResult, setTestResult] = useState<Record<string, { ok: boolean; msg: string }>>({});
+  const [passcode, setPasscode] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authMsg, setAuthMsg] = useState<{ ok: boolean; msg: string } | null>(null);
 
   // Sync draft whenever the modal opens or saved config finishes loading from localStorage
   useEffect(() => {
@@ -31,7 +44,46 @@ export function SettingsModal({ open, onClose, config, onSave, envKeys }: Settin
       if (e.key === "Escape") onClose();
     }
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    async function handleUnlock() {
+    if (!passcode.trim()) return;
+    setAuthBusy(true);
+    setAuthMsg(null);
+    try {
+      const res = await fetch("/api/auth/unlock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ passcode: passcode.trim() }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setPasscode("");
+        setAuthMsg({ ok: true, msg: "Reviewer AI access unlocked (HttpOnly cookie)." });
+        onAuthChange?.();
+      } else {
+        setAuthMsg({ ok: false, msg: data.error || "Invalid passcode." });
+      }
+    } catch {
+      setAuthMsg({ ok: false, msg: "Network error unlocking session." });
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleLock() {
+    setAuthBusy(true);
+    setAuthMsg(null);
+    try {
+      await fetch("/api/auth/lock", { method: "POST" });
+      setAuthMsg({ ok: true, msg: "Locked back to Heuristic ($0) / BYOK mode." });
+      onAuthChange?.();
+    } catch {
+      setAuthMsg({ ok: false, msg: "Could not lock session." });
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
   if (!open) return null;
@@ -87,6 +139,45 @@ export function SettingsModal({ open, onClose, config, onSave, envKeys }: Settin
     }
   }
 
+  async function handleUnlock() {
+    if (!passcode.trim()) return;
+    setAuthBusy(true);
+    setAuthMsg(null);
+    try {
+      const res = await fetch("/api/auth/unlock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ passcode: passcode.trim() }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setPasscode("");
+        setAuthMsg({ ok: true, msg: "Reviewer AI access unlocked (HttpOnly cookie)." });
+        onAuthChange?.();
+      } else {
+        setAuthMsg({ ok: false, msg: data.error || "Invalid passcode." });
+      }
+    } catch {
+      setAuthMsg({ ok: false, msg: "Network error unlocking session." });
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleLock() {
+    setAuthBusy(true);
+    setAuthMsg(null);
+    try {
+      await fetch("/api/auth/lock", { method: "POST" });
+      setAuthMsg({ ok: true, msg: "Locked back to Heuristic ($0) / BYOK mode." });
+      onAuthChange?.();
+    } catch {
+      setAuthMsg({ ok: false, msg: "Could not lock session." });
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
   return (
     <div
       className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
@@ -115,10 +206,77 @@ export function SettingsModal({ open, onClose, config, onSave, envKeys }: Settin
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
               <span>
                 Keys stay in your browser&apos;s local storage and are sent only to your own API route.
-                Without any key, the platform runs 100% free in{" "}
+                Without any key or reviewer passcode, the platform runs 100% free in{" "}
                 <strong className="text-ink">Heuristic Mode</strong>.
               </span>
             </div>
+          </div>
+
+          {/* Reviewer Access Passcode Gate */}
+          <div className="space-y-2 rounded-lg border border-violet-500/25 bg-violet-500/5 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
+                {authState?.reviewerUnlocked ? (
+                  <Unlock className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5 text-violet-300" />
+                )}
+                Reviewer / Mentor Access
+              </span>
+              <span
+                className={`rounded px-2 py-0.5 text-[10px] font-medium ${
+                  authState?.reviewerUnlocked
+                    ? "bg-emerald-500/15 text-emerald-400"
+                    : "bg-surface-elevated text-ink-dim"
+                }`}
+              >
+                {authState?.reviewerUnlocked
+                  ? "Unlocked (Server AI)"
+                  : authState?.authConfigured
+                  ? "Locked · Heuristic/BYOK"
+                  : "Local dev / BYOK"}
+              </span>
+            </div>
+
+            {authState?.reviewerUnlocked ? (
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={() => void handleLock()}
+                className="rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium text-ink hover:border-rose-400 disabled:opacity-50"
+              >
+                {authBusy ? "Locking..." : "Lock session"}
+              </button>
+            ) : (
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleUnlock();
+                    }
+                  }}
+                  placeholder="Enter reviewer passcode"
+                  className="flex-1 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 font-mono text-xs text-ink outline-none focus:border-accent"
+                />
+                <button
+                  type="button"
+                  disabled={authBusy || !passcode.trim()}
+                  onClick={() => void handleUnlock()}
+                  className="rounded-lg border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-xs font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-50"
+                >
+                  {authBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Unlock"}
+                </button>
+              </div>
+            )}
+            {authMsg && (
+              <p className={`text-[11px] ${authMsg.ok ? "text-emerald-400" : "text-rose-400"}`}>
+                {authMsg.msg}
+              </p>
+            )}
           </div>
 
           <div>

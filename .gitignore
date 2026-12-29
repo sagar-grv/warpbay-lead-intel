@@ -36,3 +36,9 @@ next-env.d.ts
 # python
 __pycache__/
 *.pyc
+
+# local AI tooling skills
+.agents/
+skills-lock.json
+
+.vercel

@@ -92,20 +92,22 @@ function recordFailure(target: ModelTarget, rawMessage: string): string {
 export function buildFallbackPlan(
   config: Partial<LLMConfig>,
   env: Record<string, string | undefined> = process.env,
-  preferredOrder?: ConcreteProvider[]
+  preferredOrder?: ConcreteProvider[],
+  allowServerEnv = true
 ): ModelTarget[] {
+  const safeEnv = allowServerEnv ? env : {};
   const keys: Record<ConcreteProvider, string> = {
-    groq: config.groqApiKey?.trim() || env.GROQ_API_KEY?.trim() || "",
-    gemini: config.geminiApiKey?.trim() || env.GEMINI_API_KEY?.trim() || "",
-    nvidia: config.nvidiaApiKey?.trim() || env.NVIDIA_API_KEY?.trim() || "",
-    openrouter: config.openrouterApiKey?.trim() || env.OPENROUTER_API_KEY?.trim() || "",
+    groq: config.groqApiKey?.trim() || safeEnv.GROQ_API_KEY?.trim() || "",
+    gemini: config.geminiApiKey?.trim() || safeEnv.GEMINI_API_KEY?.trim() || "",
+    nvidia: config.nvidiaApiKey?.trim() || safeEnv.NVIDIA_API_KEY?.trim() || "",
+    openrouter: config.openrouterApiKey?.trim() || safeEnv.OPENROUTER_API_KEY?.trim() || "",
   };
 
   const customModels: Record<ConcreteProvider, string | undefined> = {
-    groq: config.groqModel?.trim() || env.GROQ_MODEL?.trim(),
-    gemini: config.geminiModel?.trim() || env.GEMINI_MODEL?.trim(),
-    nvidia: config.nvidiaModel?.trim() || env.NVIDIA_MODEL?.trim(),
-    openrouter: config.openrouterModel?.trim() || env.OPENROUTER_MODEL?.trim(),
+    groq: config.groqModel?.trim() || safeEnv.GROQ_MODEL?.trim(),
+    gemini: config.geminiModel?.trim() || safeEnv.GEMINI_MODEL?.trim(),
+    nvidia: config.nvidiaModel?.trim() || safeEnv.NVIDIA_MODEL?.trim(),
+    openrouter: config.openrouterModel?.trim() || safeEnv.OPENROUTER_MODEL?.trim(),
   };
 
   const baseOrder: ConcreteProvider[] = ["groq", "gemini", "nvidia", "openrouter"];

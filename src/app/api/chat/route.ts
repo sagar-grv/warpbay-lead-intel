@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { buildFallbackPlan, runWithModelFallback } from "@/lib/llm-fallback";
+import {
+  canUseServerLlmKeys,
+  checkSlidingWindowRateLimit,
+  getClientIp,
+  isValidOrigin,
+} from "@/lib/security";
 import type { AnalyzedRow } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -25,6 +31,17 @@ function compactRow(r: AnalyzedRow, idx: number): string {
 
 export async function POST(req: NextRequest) {
   try {
+    if (!isValidOrigin(req)) {
+      return NextResponse.json({ error: "Forbidden origin" }, { status: 403 });
+    }
+    const rl = checkSlidingWindowRateLimit("chat", getClientIp(req), 15, 60_000);
+    if (!rl.ok) {
+      return NextResponse.json(
+        { error: "Rate limit exceeded. Please wait a minute before asking again." },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+      );
+    }
+
     const body = await req.json();
     const parsed = ChatSchema.safeParse(body);
     if (!parsed.success) {
@@ -51,6 +68,7 @@ ${context}
 
 User Question: ${question}`;
 
+    const allowServerKeys = canUseServerLlmKeys(req);
     const targets = buildFallbackPlan(
       {
         geminiApiKey: llmConfig?.geminiApiKey,
@@ -59,7 +77,8 @@ User Question: ${question}`;
         openrouterApiKey: llmConfig?.openrouterApiKey,
       },
       process.env,
-      ["gemini", "groq", "nvidia", "openrouter"]
+      ["gemini", "groq", "nvidia", "openrouter"],
+      allowServerKeys
     );
 
     if (targets.length > 0) {

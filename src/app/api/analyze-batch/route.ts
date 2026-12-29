@@ -3,7 +3,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { classifyWebsite } from "@/lib/classifier";
 import { scrapeWebsite } from "@/lib/scraper";
-import { LLMConfig } from "@/lib/types";
+import {
+  buildCookieOptions,
+  canUseServerLlmKeys,
+  checkSlidingWindowRateLimit,
+  evaluateSignedQuota,
+  getClientIp,
+  hasByokApiKey,
+  isValidOrigin,
+  QUOTA_COOKIE_NAME,
+} from "@/lib/security";
+import type { LLMConfig } from "@/lib/types";
 import { normalizeUrl } from "@/lib/url-utils";
 
 export const runtime = "nodejs";
@@ -31,6 +41,18 @@ const RequestSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
+    if (!isValidOrigin(req)) {
+      return NextResponse.json({ error: "Forbidden origin" }, { status: 403 });
+    }
+
+    const rl = checkSlidingWindowRateLimit("analyze-batch", getClientIp(req), 20, 60_000);
+    if (!rl.ok) {
+      return NextResponse.json(
+        { error: "Rate limit exceeded. Please wait before sending more batches." },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+      );
+    }
+
     const body = await req.json();
     const parsed = RequestSchema.safeParse(body);
     if (!parsed.success) {
@@ -41,8 +63,26 @@ export async function POST(req: NextRequest) {
     }
 
     const { urls, concurrency, timeoutMs, depth, llmConfig } = parsed.data;
+    const allowServerKeys = canUseServerLlmKeys(req);
+    const usingByok = hasByokApiKey(llmConfig);
+
+    // Enforce signed daily/monthly quota cookie unless caller supplies their own API key
+    const quota = !usingByok
+      ? evaluateSignedQuota(req.cookies.get(QUOTA_COOKIE_NAME)?.value, urls.length)
+      : null;
+    if (quota && quota.tampered) {
+      return NextResponse.json({ error: "Invalid quota cookie." }, { status: 403 });
+    }
+    if (quota && !quota.ok) {
+      return NextResponse.json(
+        { error: quota.retryReason || "Quota exceeded." },
+        { status: 429 }
+      );
+    }
+
     const config: LLMConfig = {
-      provider: llmConfig?.provider ?? "auto",
+      provider:
+        !allowServerKeys && !usingByok ? "heuristic" : llmConfig?.provider ?? "auto",
       geminiApiKey: llmConfig?.geminiApiKey,
       groqApiKey: llmConfig?.groqApiKey,
       nvidiaApiKey: llmConfig?.nvidiaApiKey,
@@ -61,7 +101,7 @@ export async function POST(req: NextRequest) {
           const normalized = normalizeUrl(rawUrl) || rawUrl;
           try {
             const scraped = await scrapeWebsite(normalized, timeoutMs, depth);
-            return await classifyWebsite(scraped, config);
+            return await classifyWebsite(scraped, config, { allowServerKeys });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             return {
@@ -96,7 +136,15 @@ export async function POST(req: NextRequest) {
       )
     );
 
-    return NextResponse.json({ results });
+    const res = NextResponse.json({
+      results,
+      serverKeysActive: allowServerKeys,
+      quota: quota ? { dailyUsed: quota.dailyUsed, monthlyUsed: quota.monthlyUsed } : undefined,
+    });
+    if (quota?.nextToken) {
+      res.cookies.set(QUOTA_COOKIE_NAME, quota.nextToken, buildCookieOptions(35 * 24 * 60 * 60));
+    }
+    return res;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
