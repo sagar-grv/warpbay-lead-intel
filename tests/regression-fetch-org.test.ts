@@ -6,6 +6,7 @@ import {
   finalizeClassifiedRow,
 } from "@/lib/classifier";
 import {
+  cleanEmail,
   cleanLegalEntityName,
   extractOrganizerBlocks,
   fetchWithVariantFallback,
@@ -238,5 +239,172 @@ describe("fetch resilience & organizer extraction generic patterns", () => {
       { mode: "llm", quoteVerified: true }
     );
     assert.equal(out.city, "");
+  });
+
+  it("13. sector-list unrelated guard keeps trade show organizer >= 70 and strips leading At/By/From", () => {
+    assert.equal(cleanLegalEntityName("At Alpha Trade Fair & Events Pvt. Ltd"), "Alpha Trade Fair & Events Pvt. Ltd");
+    assert.equal(cleanLegalEntityName("By Beta Exhibitions LLP"), "Beta Exhibitions LLP");
+    assert.equal(cleanLegalEntityName("From Gamma Expos Ltd."), "Gamma Expos Ltd.");
+
+    const scrape = parseScrapeFromHtml(
+      "https://sector-expo.example",
+      "https://sector-expo.example",
+      200,
+      `<html><head><title>National Infra & Energy Trade Show 2027</title></head><body>
+        <p>Organised by Alpha Trade Fair & Events Pvt. Ltd. Book your stall today and meet hundreds of qualified B2B buyers, industry delegates, manufacturers, and exhibitors from across India and South Asia at our premier annual trade exhibition.</p>
+        <footer><p>info@sector-expo.example | +91 95086 84028</p></footer>
+      </body></html>`
+    );
+    const sig = detectSignals(scrape);
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "National Infra & Energy Trade Show 2027",
+        rawType: "Organizer",
+        eventType: "trade show",
+        score: 84,
+        organizerName: "At Alpha Trade Fair & Events Pvt. Ltd",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "",
+        state: "",
+        country: "India",
+        address: "",
+        notes: "Organizes B2B trade shows, exhibitions, and conferences across sectors like Construction, Infrastructure, and Renewable Energy.",
+      },
+      scrape,
+      sig,
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.match(out.type, /^Organizer/);
+    assert.ok(out.score >= 70, `Expected >=70, got ${out.score}`);
+    assert.equal(out.organizerName, "Alpha Trade Fair & Events Pvt. Ltd");
+  });
+
+  it("14. maps own branded events & exhibition management with named own events to Organizer 60-75", () => {
+    const s1 = parseScrapeFromHtml(
+      "https://branded-agency.example",
+      "https://branded-agency.example",
+      200,
+      `<html><head><title>Spark Agency</title></head><body><p>Event agency producing corporate conferences, executive summits, exhibitions, and brand launches for leading enterprise clients across India, alongside our own branded B2B flagship event series every year with exhibitors and delegates.</p><footer><p>info@branded-agency.example</p></footer></body></html>`
+    );
+    const out1 = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Spark Agency",
+        rawType: "Event agency",
+        eventType: "expo",
+        score: 32,
+        organizerName: "Spark Agency",
+        organizerVerified: true,
+        isBrandFallback: true,
+        city: "New Delhi",
+        state: "Delhi",
+        country: "India",
+        address: "",
+        notes: "Event agency that organizes its own branded events like Sample Tech Expo & Awards.",
+      },
+      s1,
+      detectSignals(s1),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.match(out1.type, /^Organizer/);
+    assert.ok(out1.score >= 60 && out1.score <= 75, `Expected 60-75, got ${out1.score}`);
+
+    const out2 = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Nova Exhibitions",
+        rawType: "Event agency",
+        eventType: "exhibition",
+        score: 25,
+        organizerName: "Nova Exhibitions Pvt. Ltd.",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "Mumbai",
+        state: "Maharashtra",
+        country: "India",
+        address: "",
+        notes: "Exhibition management company. Organizes specific events like Film Expo and Craft Fair.",
+      },
+      s1,
+      detectSignals(s1),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.match(out2.type, /^Organizer/);
+    assert.ok(out2.score >= 60 && out2.score <= 75, `Expected 60-75, got ${out2.score}`);
+  });
+
+  it("15. rejects nav Solutions / Past Partnered Events, strips heading prefix, and rejects double-domain webmaster emails", () => {
+    assert.equal(
+      cleanLegalEntityName("Meetings Virtual Meeting Solutions Meeting Marketing Solutions Medical Association"),
+      ""
+    );
+    assert.equal(
+      cleanLegalEntityName("MORE Training & Development Past Partnered Events Advisory Council"),
+      ""
+    );
+    assert.equal(
+      cleanLegalEntityName("Focused Exhibitions and Trade Shows Alpha Beta Exhibition LLP"),
+      "Alpha Beta Exhibition LLP"
+    );
+    assert.equal(cleanEmail("webmaster@site.com.parent.com"), null);
+    assert.equal(cleanEmail("hostmaster@site.example"), null);
+    assert.equal(cleanEmail("postmaster@site.example"), null);
+    assert.equal(cleanEmail("info@site.example"), "info@site.example");
+  });
+
+  it("16. TLS error retries plain HTTP and returns consistent Server error verify score 25 when unrecovered", async () => {
+    const tried: string[] = [];
+    const res = await fetchWithVariantFallback("https://tls-down.example", 4000, {
+      lookupDns: async () => [{ address: "93.184.216.34" }],
+      fetchUrl: async (u) => {
+        tried.push(u);
+        const e = new Error("fetch failed") as Error & { cause: { code: string } };
+        e.cause = { code: "CERT_HAS_EXPIRED" };
+        throw e;
+      },
+    });
+    assert.ok(tried.some((u) => u.startsWith("http://")));
+    assert.equal(res.siteStateOverride, "server_error");
+    const tlsRow = await classifyWebsite(
+      { ...parseScrapeFromHtml("https://tls-down.example", "https://tls-down.example", null, ""), siteState: "server_error", error: res.error },
+      { provider: "heuristic" }
+    );
+    const http500Row = await classifyWebsite(
+      parseScrapeFromHtml("https://http500.example", "https://http500.example", 500, ""),
+      { provider: "heuristic" }
+    );
+    assert.equal(tlsRow.score, http500Row.score);
+    assert.equal(tlsRow.score, 25);
+  });
+
+  it("17. preserves multiple organizer email domains note even when a brand/org exists", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://joint-show.example",
+      "https://joint-show.example",
+      200,
+      `<html><head><title>Joint Show 2027</title></head><body>
+        <p>Annual B2B exhibition. Book your stall.</p>
+        <footer><p>info@firstorg.example | sales@secondorg.example</p></footer>
+      </body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Joint Show 2027",
+        rawType: "Organizer",
+        eventType: "trade show",
+        score: 80,
+        organizerName: "First Org Pvt. Ltd.",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "",
+        state: "",
+        country: "India",
+        address: "",
+        notes: "",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.match(out.notes, /firstorg\.example.*secondorg\.example|secondorg\.example.*firstorg\.example/i);
   });
 });

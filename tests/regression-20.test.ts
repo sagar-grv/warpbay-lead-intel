@@ -377,7 +377,7 @@ describe("20 regression cases (offline mocked HTML fixtures)", () => {
     assert.equal(err503.siteState, "server_error");
     const errRow = await classifyWebsite(err503, { provider: "heuristic" });
     assert.equal(errRow.type, "Server error (verify)");
-    assert.equal(errRow.score, 20);
+    assert.equal(errRow.score, 25);
 
     const noCountry = parseScrapeFromHtml(
       "https://unknown-expo.com",

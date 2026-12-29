@@ -295,8 +295,10 @@ export function cleanEmail(raw: string): string | null {
     return null;
   }
   if (NOISE_EMAIL_SUBSTRINGS.some((s) => email.includes(s))) return null;
-  // Unconditionally drop privacy/data-protection/DPO/legal/compliance/grievance emails even if sole email
+  // Unconditionally drop privacy/data-protection/DPO/legal/compliance/grievance/hostmaster/postmaster/abuse emails even if sole email
   if (HARD_DROP_EMAIL_RE.test(email)) return null;
+  // Reject malformed double-domain emails (e.g. name@site.com.other.com)
+  if (EMBEDDED_DOUBLE_DOMAIN_RE.test(hostPart)) return null;
   // Drop placeholder emails on free-mail or dummy domains
   if (
     PLACEHOLDER_FREE_EMAIL_RE.test(email) &&
@@ -309,7 +311,10 @@ export function cleanEmail(raw: string): string | null {
 }
 
 export const HARD_DROP_EMAIL_RE =
-  /^(?:privacy|privacy[-_.]?policy|dataprotection|data[-_.]?protection|data[-_.]?privacy|dataprivacyofficer|protecciondedatos|dpo|gdpr|legal|compliance|grievance|abuse|postmaster|noreply|no-reply|donotreply|do-not-reply|mailer-daemon)/i;
+  /^(?:privacy|privacy[-_.]?policy|dataprotection|data[-_.]?protection|data[-_.]?privacy|dataprivacyofficer|protecciondedatos|dpo|gdpr|legal|compliance|grievance|abuse|postmaster|hostmaster|noreply|no-reply|donotreply|do-not-reply|mailer-daemon)/i;
+
+const EMBEDDED_DOUBLE_DOMAIN_RE =
+  /\.(?:com|in|org|net|co|io|ai|de|uk|us|ae|sa)\.[a-z0-9-]+\.(?:com|in|org|net|co|io|ai|de|uk|us|ae|sa)$/i;
 
 export const PLACEHOLDER_FREE_EMAIL_RE =
   /^(abc|abcd|xyz|test|testing|demo|sample|example|yourname|your\.name|name|user|placeholder|dummy|fake|johndoe|john\.doe|janedoe|temp)@/i;
@@ -896,6 +901,9 @@ export function cleanLegalEntityName(raw: string): string {
     "$1"
   );
 
+  // Strip leading prepositions (e.g. "At Alpha Trade Fair Pvt. Ltd" -> "Alpha Trade Fair Pvt. Ltd")
+  cleaned = cleaned.replace(/^(?:at|by|from|for|to|of|with|in|on|via)\s+(?=[A-Z])/i, "").trim();
+
   // Strip repeated short tagline phrases ending in periods before a legal entity
   // (e.g. "Exhibitions. Connections. Opportunities. Alpha Expos Pvt. Ltd." -> "Alpha Expos Pvt. Ltd.")
   const taglinePrefixMatch = cleaned.match(
@@ -904,6 +912,14 @@ export function cleanLegalEntityName(raw: string): string {
   if (taglinePrefixMatch && taglinePrefixMatch[1]) {
     cleaned = taglinePrefixMatch[1].trim();
   }
+
+  // Strip leading generic heading/tagline prefixes before a proper legal entity name
+  cleaned = cleaned
+    .replace(
+      /^(?:focused\s+exhibitions?\s+(?:and|&)\s+trade\s+shows?|exhibitions?\s+(?:and|&)\s+trade\s+shows?|upcoming\s+exhibitions?\s+(?:and|&)\s+events?|leading\s+b2b\s+exhibitions?)\s+(?=[A-Z])/i,
+      ""
+    )
+    .trim();
 
   // Strip trailing honorifics / title fragments and dangling single-letter initials
   for (let i = 0; i < 2; i++) {
@@ -934,11 +950,20 @@ export function cleanLegalEntityName(raw: string): string {
   ) {
     return "";
   }
-  // Reject navigation concatenations containing >= 3 nav tokens
+  // Reject navigation/heading concatenations containing >= 3 nav tokens or repeated Solutions / training-nav phrases
   const navTokenMatches = cleaned.match(
-    /\b(overview|our\s+team|our\s+journey|services|videos|our\s+clients|feedback|books|marketing|mailshots|newsletter|sponsorship|articles|social\s+media|alliances|home|about|contact|gallery|careers?|events?|blog|news|press|media|downloads?|resources?|faq|privacy|terms)\b/gi
+    /\b(overview|our\s+team|our\s+journey|services|videos|our\s+clients|feedback|books|marketing|mailshots|newsletter|sponsorship|articles|social\s+media|alliances|home|about|contact|gallery|careers?|events?|blog|news|press|media|downloads?|resources?|faq|privacy|terms|meetings?|solutions?|advisory\s+council|past\s+partnered|more\s+training)\b/gi
   );
   if (navTokenMatches && new Set(navTokenMatches.map((t) => t.toLowerCase())).size >= 3) {
+    return "";
+  }
+  const solutionHits = cleaned.match(/\bsolutions?\b/gi);
+  if (
+    (solutionHits && solutionHits.length >= 2) ||
+    /\b(virtual\s+meeting\s+solutions|meeting\s+marketing\s+solutions|more\s+training|past\s+partnered\s+events|advisory\s+council|focused\s+exhibitions\s+and\s+trade\s+shows)\b/i.test(
+      cleaned
+    )
+  ) {
     return "";
   }
   // Reject form labels, dropdown text, GF500/MNC/PLC lists, generic product descriptors, dept function suffixes, and truncated generic legal names

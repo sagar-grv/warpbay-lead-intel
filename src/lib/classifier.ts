@@ -126,6 +126,24 @@ const HOTEL_VENUE_EVIDENCE_RE =
 const NOTES_NON_ORG_CONTRADICTION_RE =
   /\b(not\s+(?:a\s+|an?\s+)?(?:(?:dedicated|pure|b2b|trade\s+show|expo|event|conference)(?:\s+or\s+(?:trade\s+show|expo|event|conference))*\s+)*organi[sz]er|rather\s+than\s+(?:an?\s+)?(?:(?:dedicated|b2b|trade\s+show|event)\s+)*organi[sz]er|supplier\s+rather\s+than|event\s+(?:service\s+|production\s+)?supplier|av\s+(?:rental\s+)?supplier|service\s+provider\s+for\s+clients|software\s+provider|platform\s+provider|event\s+management\s+software|ticketing\s+software|registration\s+software|stall\s+(?:builder|fabrication|design)|booth\s+(?:builder|fabrication|design)|exhibition\s+contractor|not\s+an\s+event\s+company|unrelated\s+(?:company|business|industry))\b/i;
 
+const OWN_EVENT_HYBRID_RE =
+  /\b(organi[sz]ed\s+by\s+us|organi[sz]es\s+(?:its\s+own\s+(?:branded\s+|b2b\s+)?|specific\s+)(?:events?|expos?|summits?|shows?|conferences?|awards?)|own\s+branded\s+(?:expo|event|summit|show|conference)|own\s+events?\s+like|our\s+flagship\s+(?:event|expo|summit|show|awards|conference)|our\s+(?:expo|summit|conference|trade\s+show)|our\s+own\s+(?:event|expo|summit|show|conference|b2b\s+events?)|own\s+event\s+series|flagship\s+b2b\s+event)\b/i;
+
+const ERROR_CONTACT_DROP_RE = /^(?:webmaster|postmaster|hostmaster|abuse|privacy|dpo|legal)@/i;
+
+function stripEventSectorLists(text: string): string {
+  return (text || "").replace(
+    /\b(?:across\s+sectors\s+like|sectors\s+including|industries\s+such\s+as|verticals\s+like|across\s+industries\s+(?:like|such\s+as|including)|across\s+verticals\s+like)[^.;\n]{0,140}/gi,
+    " "
+  );
+}
+
+function isOrganizerOfEventsEvidence(text: string): boolean {
+  return /\b(organi[sz](?:es?|ing)\s+(?:b2b\s+|its\s+own\s+|branded\s+)?(?:trade\s+shows?|expos?|exhibitions?|conferences?|summits?|events?)|own\s+event\s+series|trade\s+show\s+organi[sz]er|exhibition\s+organi[sz]er|conference\s+organi[sz]er)\b/i.test(
+    text || ""
+  );
+}
+
 export function mapToCanonicalType(
   rawType: string,
   rawEventType: string,
@@ -159,17 +177,19 @@ export function mapToCanonicalType(
     ) ||
     (!/\b(?:not\s+(?:open\s+)?to|no)\s+(?:the\s+)?general\s+public\b/i.test(b2cCorpus) &&
       /\bgeneral\s+public\b/i.test(`${titleMeta} ${scrape.headingsText} ${rawEventType} ${extraNotes}`));
-  // Rule 1 & 4: Government requires explicit ministry/department/govt/public sector evidence (NOT passing policy/support mentions!)
-  const govCheckCorpus = `${scrape.title} ${orgCheckText} ${scrape.footerText} ${extraNotes} ${scrape.bodyText.slice(0, 3500)}`;
+  // Rule 1 & 4: Government requires explicit ministry/department/govt/public sector AS ORGANIZER (NOT passing support/policy mentions!)
+  const govCheckRaw = `${scrape.title} ${orgCheckText} ${scrape.footerText} ${extraNotes} ${scrape.bodyText.slice(0, 3500)}`
+    .replace(/\b(?:supported\s+by|patronage\s+of|in\s+partnership\s+with|endorsed\s+by|with\s+support\s+from)\s+(?:the\s+)?(?:government|govt\.?|ministry|department)[^.;,\n]{0,60}/gi, " ")
+    .replace(/\bgovernment\s+(?:support|policy|policies|initiative\s+partner|guidelines)\b/gi, " ");
   const hasExplicitGovtBody =
     /\.(gov|nic)\.[a-z]{2}$/i.test(getRootDomain(scrape.finalDomain || scrape.domain)) ||
     /\b(department\s+of|ministry\s+of|government\s+of|govt\.?\s+of|nodal\s+agency|state\s+government|directorate\s+of|public\s+sector|government\s+initiative|state\s+government\s+initiative|ministry\s+initiative)\b/i.test(
-      govCheckCorpus
+      govCheckRaw
     );
   const isIndustryAssocOnly =
-    /\b(manufacturers?\s+association|industry\s+association|trade\s+association|chamber\s+of\s+commerce)\b/i.test(
-      orgCheckText
-    ) && !/\b(ministry\s+of|department\s+of|government\s+of)\b/i.test(orgCheckText);
+    /\b(manufacturers?\s+association|industry\s+association|trade\s+association|chamber\s+of\s+commerce|federation)\b/i.test(
+      `${orgCheckText} ${extraNotes}`
+    ) && !/\b(ministry\s+of|department\s+of|government\s+of|public\s+sector)\b/i.test(`${orgCheckText}`);
   const isGovernment = hasExplicitGovtBody && !isIndustryAssocOnly;
   const orgAcronyms = (resolvedOrganizerName || scrape.organizerCandidate || "")
     .split(/[^A-Za-z]+/)
@@ -240,11 +260,11 @@ export function mapToCanonicalType(
   if (SUPPLIER_AV_RE.test(precCorpus) && !hasTrueOwnShowRegistration) {
     return "Event agency";
   }
-  // 4. Own-event hybrid agency (explicit own flagship expo/summit/awards/conference series -> Organizer hybrid 60-75)
+  // 4. Own-event hybrid agency (explicit own branded/flagship expo/summit/awards/conference -> Organizer hybrid 60-75)
   const hasOwnNamedEventEvidence =
-    /\b(organi[sz]ed\s+by\s+us|our\s+flagship\s+(?:event|expo|summit|show|awards|conference)|our\s+own\s+(?:event|expo|summit|show|conference|b2b\s+events?)|own\s+event\s+series|organizes\s+its\s+own\s+b2b\s+events?)\b/i.test(
-      `${hay} ${extraNotes}`
-    ) && /\b(expo|summit|awards|conference|trade\s+show|exhibition)\b/i.test(`${hay} ${extraNotes}`);
+    OWN_EVENT_HYBRID_RE.test(`${hay} ${extraNotes}`) &&
+    !/\bonly\s+client\s+service|purely\s+client\s+work\b/i.test(extraNotes) &&
+    /\b(expo|summit|awards|conference|trade\s+show|exhibition|events?)\b/i.test(`${hay} ${extraNotes}`);
   if (
     hasOwnNamedEventEvidence &&
     !STALL_BUILDER_RE.test(precCorpus) &&
@@ -260,12 +280,16 @@ export function mapToCanonicalType(
     if (/\b(av|audio|production|supplier|agency|service\s+provider)\b/i.test(extraNotes)) return "Event agency";
     return "Other company";
   }
-  // 5. Unrelated industries (real estate, pharma, infrastructure, finance, beauty distribution) -> Other company (0-10)
+  // 6. Unrelated industries (real estate, pharma, infrastructure, finance, beauty distribution) -> Other company (0-10)
+  // NEVER apply when notes/page show organizing B2B trade shows/expos/conferences, and IGNORE sector lists!
+  const unrelatedCheckText = stripEventSectorLists(`${titleMeta} ${extraNotes}`);
+  const showsEventOrganizer = isOrganizerOfEventsEvidence(`${titleMeta} ${extraNotes} ${rawType}`);
   if (
-    UNRELATED_INDUSTRY_RE.test(`${titleMeta} ${extraNotes}`) &&
+    !showsEventOrganizer &&
     !hasTrueOwnShowRegistration &&
     !isGovernment &&
-    !isAssociation
+    !isAssociation &&
+    UNRELATED_INDUSTRY_RE.test(unrelatedCheckText)
   ) {
     return "Other company";
   }
@@ -887,7 +911,8 @@ function classifyHeuristic(
   }
 
   if (scrape.siteState === "server_error") {
-    const hasEvidence = scrape.emails.length > 0 || Boolean(scrape.organizerCandidate);
+    const cleanErrEmails = scrape.emails.filter((e) => !ERROR_CONTACT_DROP_RE.test(e));
+    const hasEvidence = cleanErrEmails.length > 0 || Boolean(scrape.organizerCandidate);
     const isTls = /CERT_|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME/i.test(scrape.error || "");
     const isSocket = /UND_ERR_SOCKET|ECONNRESET|EPIPE|ECONNREFUSED|SOCKET\s+HANG\s+UP|ETIMEDOUT/i.test(scrape.error || "");
     return {
@@ -895,10 +920,10 @@ function classifyHeuristic(
       companyOrEventName: guessNameFromDomain(scrape.domain),
       type: "Server error (verify)",
       eventType: "",
-      score: isTls || isSocket ? 25 : hasEvidence ? 45 : 20,
+      score: hasEvidence ? 45 : 25,
       organizerName: "",
       organizerVerified: false,
-      emails: scrape.emails,
+      emails: cleanErrEmails,
       phones: scrape.phones,
       ...baseLocation,
       notes: isTls
@@ -1441,13 +1466,11 @@ export function finalizeClassifiedRow(
     finalScore = 80;
   }
 
-  // Own-event hybrid agency (event agency with explicit own flagship event series) lands strictly in 60-75
+  // Own-event hybrid agency (event agency with explicit own branded/flagship event series) lands strictly in 60-75
   const isOwnEventHybridAgency =
     /^Organizer/.test(canonicalType) &&
-    (signals.hasClientWorkSignals || /\bagency\b/i.test(draft.rawType || "") || /\bevent\s+agency\b/i.test(draft.notes || "")) &&
-    /\b(organi[sz]ed\s+by\s+us|our\s+flagship\s+(?:event|expo|summit|show|awards|conference)|our\s+own\s+(?:event|expo|summit|show|conference|b2b\s+events?)|own\s+event\s+series|organizes\s+its\s+own\s+b2b\s+events?)\b/i.test(
-      `${scrape.title} ${scrape.metaDescription} ${scrape.bodyText} ${draft.notes || ""}`
-    );
+    (signals.hasClientWorkSignals || /\bagency\b/i.test(draft.rawType || "") || /\b(event\s+agency|exhibition\s+management)\b/i.test(draft.notes || "")) &&
+    OWN_EVENT_HYBRID_RE.test(`${scrape.title} ${scrape.metaDescription} ${scrape.bodyText} ${draft.notes || ""}`);
   if (isOwnEventHybridAgency) {
     finalScore = Math.max(60, Math.min(finalScore, 75));
   }
@@ -1464,12 +1487,14 @@ export function finalizeClassifiedRow(
   }
 
   // Re-check notes contradiction & supplier/software/unrelated caps against final type and score
-  const precText = `${scrape.title} ${scrape.ogSiteName} ${scrape.metaDescription} ${draft.rawType} ${draft.notes || ""}`;
+  const precText = stripEventSectorLists(`${scrape.title} ${scrape.ogSiteName} ${scrape.metaDescription} ${draft.rawType} ${draft.notes || ""}`);
+  const showsEventOrgFinal = isOrganizerOfEventsEvidence(`${scrape.title} ${scrape.metaDescription} ${draft.rawType} ${draft.notes || ""}`);
   const hasTrueOwnShow = /(book\s+(?:a|your)\s+(?:stall|booth)|stall\s+booking|booth\s+booking|visitor\s+registration|delegate\s+registration|exhibitor\s+list|floor\s+plan)/i.test(
     `${scrape.title} ${scrape.metaDescription} ${scrape.headingsText} ${scrape.bodyText}`
   );
   if (
     (/^(?:Organizer|Government|Association)/.test(canonicalType)) &&
+    !isOwnEventHybridAgency &&
     NOTES_NON_ORG_CONTRADICTION_RE.test(draft.notes || "") &&
     !(canonicalType === "Association (also organizes)" && /\bglobal\s+body\b|\bprofessional\s+body\b|\bassociation\b/i.test(draft.notes || ""))
   ) {
@@ -1484,13 +1509,14 @@ export function finalizeClassifiedRow(
   }
   if (
     !hasTrueOwnShow &&
+    !isOwnEventHybridAgency &&
     (canonicalType === "Software provider" ||
       canonicalType === "Stall fabrication" ||
       (canonicalType === "Event agency" && SUPPLIER_AV_RE.test(precText)))
   ) {
     finalScore = Math.min(finalScore, 25);
   }
-  if (canonicalType === "Other company" && !hasTrueOwnShow && UNRELATED_INDUSTRY_RE.test(precText)) {
+  if (canonicalType === "Other company" && !hasTrueOwnShow && !showsEventOrgFinal && UNRELATED_INDUSTRY_RE.test(precText)) {
     finalScore = Math.min(finalScore, 10);
   }
 
@@ -1512,6 +1538,10 @@ export function finalizeClassifiedRow(
       ? `${leadNotes ? `${leadNotes}; ` : ""}JS-rendered shell (meta/sitemap evidence only); verify`
       : leadNotes;
 
+  // Preserve joint organizers when 2+ distinct non-free footer email domains exist (note both domains clearly)
+  if (distinctNonFreeFooterDomains.length >= 2 && !/multiple organizer email domains/i.test(multiDomainOrgNote)) {
+    multiDomainOrgNote = `Multiple organizer email domains (${distinctNonFreeFooterDomains.slice(0, 2).join(", ")})`;
+  }
   if (parentHqBlanked && !/parent company, hq not verified/i.test(finalNotes)) {
     finalNotes = `Parent company, HQ not verified; ${finalNotes}`;
   }
