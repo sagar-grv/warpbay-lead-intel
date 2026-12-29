@@ -136,7 +136,22 @@ const CLIENT_SERVICE_DOMINANT_RE =
   /\b(?:for\s+clients|on\s+behalf\s+of\s+clients|\bpco\b|\bdmc\b|agency\s+service|weddings?|brand\s+activations?|mice\s+services?|only\s+client\s+service|purely\s+client\s+work)\b/i;
 
 const REPRESENTATION_AGENCY_RE =
-  /\b(?:representation\s+agency|sales\s+agent|india\s+representative|representing\s+international\s+events?|marketing\s+services?\s+for\s+foreign\s+trade|pavilion\s+sales|official\s+representative\s+for)\b/i;
+  /\b(?:travel\s+representation|representation\s+company|representation\s+agency|sales\s+agent|india\s+representative|(?:event\s+agency\s*\/\s*)?representative\s+for\s+(?:foreign|international)\s+trade\s+fairs?|acts?\s+as\s+(?:a\s+|an?\s+)?(?:event\s+agency\s*\/\s*)?representative|represents?\s+international\s+event\s+organi[sz]ers?|sales\s+(?:and|&)\s+marketing\s+agency\s+for\s+international\s+events?|representing\s+international\s+events?|agent\s+for\s+international\s+trade\s+fairs?|rather\s+than\s+owning\s+the\s+primary\s+events?|marketing\s+services?\s+for\s+foreign\s+trade|pavilion\s+sales|official\s+representative\s+for)\b/i;
+
+const AGENCY_PCO_SERVICE_RE =
+  /\b(?:professional\s+conference\s+organi[sz]er|\bpco\b|association\s+management\s+services?|congress\s+management\s+services?|exhibition\s+management\s+services?|event\s+management\s+agency\s+for\s+(?:medical\s+|healthcare\s+)?(?:associations?|hospitals?|pharmaceutical|pharma|clients?)|specialized\s+event\s+management\s+agency|wedding\s+planning\s+services?|tours?,?\s+conferences?,?\s+(?:and|&)\s+wedding|travel,?\s+mice,?\s+and\s+event\s+agency)\b/i;
+
+const VENUE_OPERATOR_CAP_RE =
+  /\b(?:venue\s+provider|exhibition\s+cent(?:er|re)\s+operator|operates?\s+the\s+[^.;]{0,40}(?:exhibition|convention)\s+cent(?:er|re)|acting\s+as\s+a\s+venue\s+provider|venue\s+rather\s+than\s+(?:a\s+)?direct)\b/i;
+
+const CONSULTANCY_NEGATION_RE =
+  /\b(?:consultancy\s+firm\s+that\s+occasionally\s+hosts?\s+webinars?|occasionally\s+hosts?\s+webinars?|not\s+a\s+b2b\s+trade\s+show(?:\s+or\s+exhibition)?\s+organi[sz]er|not\s+an\s+exhibition\s+organi[sz]er)\b/i;
+
+const INTERNAL_ASSOC_RE =
+  /\b(?:internal\s+meetings?|member-only\s+conferences?|internal\s+conferences?|meetings?\s+(?:and\s+conferences?\s+)?for\s+its\s+members)\b/i;
+
+const HIJACKED_DOMAIN_RE =
+  /\b(?:hijacked\s+domain|domain\s+is\s+hijacked|gambling|esports\s+misuse|unrelated\s+footer|domain\s+misuse|misused\s+to\s+host\s+gambling)\b/i;
 
 const TRUST_SOCIAL_WELLNESS_RE =
   /\b(?:trust\/social\s+organization|social\s+organization|wellness\s+promotion|promoting\s+wellness|spiritual\s+organization|charitable\s+trust|charitable\s+organization|community\s+organization|sustainable\s+living)\b/i;
@@ -211,8 +226,8 @@ export function mapToCanonicalType(
     `${resolvedOrganizerName} ${scrape.organizerCandidate || ""}`
   );
   const govCheckRaw = `${scrape.title} ${orgCheckText} ${scrape.footerText} ${extraNotes}`
-    .replace(/\b(?:supported\s+by|patronage\s+of|in\s+partnership\s+with|in\s+association\s+with|in\s+collaboration\s+with|endorsed\s+by|with\s+support\s+from)\s+(?:the\s+)?(?:government|govt\.?|ministry|department|tourism\s+department|[a-z]+\s+tourism)[^.;,\n]{0,60}/gi, " ")
-    .replace(/\bgovernment\s+(?:support|policy|policies|initiative\s+partner|guidelines|venue|collaboration)\b/gi, " ")
+    .replace(/\b(?:supported\s+by|patronage\s+of|in\s+partnership\s+with|in\s+association\s+with|in\s+collaboration\s+with|endorsed\s+by|with\s+support\s+from|organizing\s+events\s+for|events\s+for|clients?\s+include)\s+(?:the\s+|international\s+)?(?:government|govt\.?|ministry|department|public[- ]sector|tourism\s+department|[a-z]+\s+tourism)[^.;,\n]{0,60}/gi, " ")
+    .replace(/\b(?:international\s+)?government\s+(?:support|policy|policies|initiative\s+partner|guidelines|venue|collaboration|agenc(?:y|ies)|clients?)\b/gi, " ")
     .replace(/\b(?:chief\s+guest|hon['’]?ble\s+minister|cabinet\s+minister)\b[^.;,\n]{0,40}/gi, " ");
   const bodyGovOrgMatch =
     /\b(?:organi[sz]ed|presented|hosted)\s+by\s+(?:the\s+)?(?:department|ministry|government|govt\.?|public\s+sector)\s+of\b/i.test(
@@ -225,17 +240,28 @@ export function mapToCanonicalType(
       govCheckRaw
     );
   const scrubAssocPartners = (s: string) =>
-    (s || "").replace(/\b(?:supporting\s+association|association\s+partner|industry\s+partner)\b[^.;,\n]{0,40}/gi, " ");
+    (s || "").replace(/\b(?:supporting\s+association|association\s+partner|industry\s+partner|association\s+management|services?\s+for\s+associations?|association\s+clients?)\b[^.;,\n]{0,40}/gi, " ");
+  const hasPrivateLegalEntitySuffix =
+    /\b(?:pvt\.?\s*ltd\.?|private\s+limited|llp|inc\.?|llc|ltd\.?|gmbh)\b/i.test(
+      resolvedOrganizerName || scrape.organizerCandidate || ""
+    );
+  const entityHasAssocOrGovtWord =
+    /\b(?:association|society|federation|chamber|council|ministry|department|government)\b/i.test(
+      scrubAssocPartners(resolvedOrganizerName || scrape.organizerCandidate || "")
+    );
   const isAssocEntityName =
     /\b(association|manufacturers?\s+association|confederation|federation|chamber(?:\s+of\s+commerce)?|export\s+promotion\s+council|council|society|network|trust)\b/i.test(
       scrubAssocPartners(`${resolvedOrganizerName} ${scrape.organizerCandidate || ""}`)
     );
   const hasPrivateOrgEntity =
     !isAssocEntityName &&
-    /\b(pvt\.?\s*ltd\.?|private\s+limited|llp|inc\.?|llc|gmbh|media|concepts|events|exhibitions|trade\s+fairs?)\b/i.test(
-      orgCheckText
-    ) &&
-    !/\b(ministry|department|government|govt\.?|public\s+sector)\b/i.test(orgCheckText);
+    ((hasPrivateLegalEntitySuffix && !entityHasAssocOrGovtWord) ||
+      /\b(pvt\.?\s*ltd\.?|private\s+limited|llp|inc\.?|llc|gmbh|media|concepts|events|exhibitions|trade\s+fairs?)\b/i.test(
+        orgCheckText
+      )) &&
+    !/\b(ministry|department|government|govt\.?|public\s+sector)\b/i.test(
+      scrubAssocPartners(`${resolvedOrganizerName} ${scrape.organizerCandidate || ""}`)
+    );
   const isIndustryAssocOnly =
     /\b(manufacturers?\s+association|industry\s+association|trade\s+association|chamber\s+of\s+commerce|federation|society|network)\b/i.test(
       `${orgCheckText} ${extraNotes}`
@@ -1334,6 +1360,21 @@ export function finalizeClassifiedRow(
   if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(finalOrgName)) {
     finalOrgName = "";
   }
+  // Split slash-joined parent/subsidiary organizer pairs and pick the best matching clean entity
+  if (finalOrgName && /\s+\/\s+/.test(finalOrgName)) {
+    const slashParts = finalOrgName.split(/\s+\/\s+/).map((p) => cleanLegalEntityName(p.trim())).filter(Boolean);
+    if (slashParts.length > 0) {
+      const hintStr = `${draft.companyOrEventName} ${draft.country} ${scrape.finalDomain || scrape.domain} ${scrape.emails.join(" ")}`.toLowerCase();
+      const matchedPart = slashParts.find((p) => {
+        const tok = p.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        return (
+          (draft.country && tok.includes(draft.country.toLowerCase())) ||
+          tok.split(" ").some((w) => w.length >= 4 && !/^(messe|group|global|india|corp|ltd|gmbh)$/.test(w) && hintStr.includes(w))
+        );
+      });
+      finalOrgName = matchedPart || slashParts[0];
+    }
+  }
   // If two legal entities are concatenated without ";", keep only the one matching domain/email/company name
   const siteSlugPre = (siteRoot.split(".")[0] || "").replace(/[^a-z0-9]/g, "").toLowerCase();
   if (finalOrgName && !finalOrgName.includes(";")) {
@@ -1677,11 +1718,14 @@ export function finalizeClassifiedRow(
 
   // 5b. Association entity identity finalizer (overrides LLM Organizer labels; preserves distinct private Pvt Ltd/LLP/etc.)
   const assocIdentityText = `${draft.companyOrEventName} ${finalOrgName} ${draft.notes || ""}`
-    .replace(/\b(?:supporting\s+association|association\s+partner|industry\s+partner)\b[^.;,\n]{0,40}/gi, " ");
-  const isDistinctPrivateEntity =
+    .replace(/\b(?:supporting\s+association|association\s+partner|industry\s+partner|association\s+management|services?\s+for\s+associations?|association\s+clients?)\b[^.;,\n]{0,40}/gi, " ");
+  const hasPrivateLegalSuffixFinal =
     Boolean(finalOrgName) &&
-    /\b(pvt\.?\s*ltd\.?|private\s+limited|llp|inc\.?|llc|gmbh|exhibitions?\s+(?:pvt|ltd|llp))\b/i.test(finalOrgName) &&
+    /\b(pvt\.?\s*ltd\.?|private\s+limited|llp|inc\.?|llc|ltd\.?|gmbh)\b/i.test(finalOrgName) &&
     !ASSOC_IDENTITY_RE.test(finalOrgName);
+  const isDistinctPrivateEntity =
+    hasPrivateLegalSuffixFinal ||
+    (Boolean(finalOrgName) && /\bexhibitions?\s+(?:pvt|ltd|llp)\b/i.test(finalOrgName) && !ASSOC_IDENTITY_RE.test(finalOrgName));
   const hasExplicitMinistryOrg =
     /\.(gov|nic)\.[a-z]{2}$/i.test(siteRoot) ||
     /\b(?:ministry|department|government|govt\.?)\s+of\b/i.test(finalOrgName);
@@ -1698,6 +1742,15 @@ export function finalizeClassifiedRow(
       )))
   ) {
     canonicalType = "Association (also organizes)";
+  }
+  // Private legal entity organizing FOR government agencies stays Organizer, NOT Government
+  if (
+    canonicalType === "Government (also organizes)" &&
+    !hasExplicitMinistryOrg &&
+    (hasPrivateLegalSuffixFinal ||
+      /\b(?:organizing\s+events\s+for|events\s+for)\s+(?:international\s+)?government\s+agencies\b/i.test(draft.notes || ""))
+  ) {
+    canonicalType = "Organizer (trade show)";
   }
   // Society/association with government collaboration stays Association, never Government
   if (
@@ -1726,13 +1779,46 @@ export function finalizeClassifiedRow(
   const flagshipCorpus = `${scrape.title} ${scrape.metaDescription} ${scrape.bodyText} ${draft.notes || ""}`;
   const hasFlagshipEvent =
     FLAGSHIP_EVENT_RE.test(flagshipCorpus) &&
-    !/\bno\s+flagship\s+event|\bnot\s+own\s+event/i.test(draft.notes || "");
+    !/\bno\s+flagship\s+event|\bnot\s+own\s+event|\bdoes\s+not\s+organize\s+its\s+own\s+proprietary/i.test(draft.notes || "");
   if (
     hasFlagshipEvent &&
     (canonicalType === "Stall fabrication" || canonicalType === "Event agency") &&
     !SOFTWARE_PROVIDER_RE.test(`${draft.companyOrEventName} ${draft.notes || ""}`)
   ) {
     canonicalType = "Organizer (expo + conference)";
+  }
+
+  // 5e. Explicit negative-evidence guards (representation, PCO/agency, venue provider, consultancy/negation, internal assoc, hijacked)
+  // Run in BOTH LLM and heuristic paths!
+  const negEvidenceCorpus = `${draft.companyOrEventName} ${finalOrgName} ${scrape.title} ${draft.notes || ""} ${scrape.bodyText.slice(0, 1800)}`;
+  const hasClearOwnEventEvidence =
+    hasFlagshipEvent &&
+    (signals.hasOwnRegistrationProof || signals.hasDatedUpcomingEvent);
+  const isHijackedDomain = HIJACKED_DOMAIN_RE.test(`${draft.notes || ""} ${scrape.bodyText.slice(0, 1200)}`);
+  const isRepEvidence =
+    REPRESENTATION_AGENCY_RE.test(negEvidenceCorpus) &&
+    !hasClearOwnEventEvidence;
+  const isAgencyPcoEvidence =
+    AGENCY_PCO_SERVICE_RE.test(negEvidenceCorpus) &&
+    !hasClearOwnEventEvidence;
+  const isVenueProviderEvidence =
+    VENUE_OPERATOR_CAP_RE.test(`${draft.notes || ""} ${scrape.bodyText.slice(0, 1200)}`) &&
+    !hasClearOwnEventEvidence;
+  const isConsultancyNegationEvidence =
+    CONSULTANCY_NEGATION_RE.test(`${draft.notes || ""} ${scrape.bodyText.slice(0, 1200)}`) &&
+    !hasClearOwnEventEvidence;
+  const isInternalAssocEvidence =
+    canonicalType === "Association (also organizes)" &&
+    INTERNAL_ASSOC_RE.test(`${draft.notes || ""} ${scrape.bodyText.slice(0, 1200)}`) &&
+    !signals.hasOwnRegistrationProof;
+  if (isHijackedDomain) {
+    canonicalType = "Other company";
+  } else if (isRepEvidence || isAgencyPcoEvidence) {
+    canonicalType = "Event agency";
+  } else if (isVenueProviderEvidence) {
+    canonicalType = "Venue";
+  } else if (isConsultancyNegationEvidence) {
+    canonicalType = "Other company";
   }
 
   // 6. If Government type chosen, never keep a private secretariat/agency company as Organizer Name
@@ -1871,12 +1957,78 @@ export function finalizeClassifiedRow(
     finalScore = Math.max(30, Math.min(finalScore, 45));
   }
   // Representation agency caps at 32-45 (unless own named B2B series)
-  const isRepAgency =
+  if (isRepEvidence || isAgencyPcoEvidence) {
+    finalScore = Math.max(20, Math.min(finalScore, 45));
+  }
+  if (isVenueProviderEvidence || isConsultancyNegationEvidence) {
+    finalScore = Math.min(finalScore, 30);
+  }
+  if (isInternalAssocEvidence) {
+    finalScore = Math.min(finalScore, 45);
+  }
+  // Heuristic Event agency with clean company + contact data scores 15-30 (never 0)
+  if (
+    isHeuristicMode &&
     canonicalType === "Event agency" &&
-    REPRESENTATION_AGENCY_RE.test(`${scrape.title} ${scrape.metaDescription} ${draft.notes || ""} ${scrape.bodyText.slice(0, 1200)}`) &&
-    !OWN_EVENT_HYBRID_RE.test(`${scrape.title} ${scrape.metaDescription} ${scrape.bodyText} ${draft.notes || ""}`);
-  if (isRepAgency) {
-    finalScore = Math.max(32, Math.min(finalScore, 45));
+    scrape.siteState === "ok" &&
+    finalScore < 15 &&
+    (finalEmails.length > 0 || finalPhones.length > 0 || Boolean(finalOrgName))
+  ) {
+    finalScore = 22;
+  }
+  // Seminar / webinar / coaching / training / consulting without expo/trade show evidence <= 66
+  if (
+    /\b(seminar|webinar|coaching|training|consulting)\b/i.test(`${draft.companyOrEventName} ${draft.eventType} ${draft.notes || ""}`) &&
+    !/\b(expo|trade\s+show|trade\s+fair|exhibition)\b/i.test(`${draft.eventType} ${signals.positiveSignals.join(" ")}`) &&
+    finalScore > 66
+  ) {
+    finalScore = 66;
+  }
+  // Low-score / non-organizer organizer hygiene: keep only if supported by company/title/footer/email domain
+  if (
+    (canonicalType === "Software provider" ||
+      canonicalType === "Other company" ||
+      canonicalType === "Venue" ||
+      (canonicalType === "Event agency" && finalScore <= 30)) &&
+    finalOrgName &&
+    !finalOrgName.includes(";")
+  ) {
+    const orgSupportCorpus = `${draft.companyOrEventName} ${scrape.title} ${scrape.footerText} ${finalEmails.join(" ")}`.toLowerCase();
+    const orgCoreTokens = finalOrgName
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 4 && !/^(pvt|ltd|private|limited|llp|inc|llc|gmbh|plc|group|events|media|services|india)$/.test(t));
+    const isSupported = orgCoreTokens.length > 0 && orgCoreTokens.some((t) => orgSupportCorpus.includes(t));
+    if (!isSupported) {
+      finalOrgName = "";
+      finalOrgVerified = false;
+    }
+  }
+  // Not checked / insufficient HTML rows blank organizer + location unless explicit footer/HQ evidence exists
+  if (canonicalType === "Not checked") {
+    const hasExplicitHqFooter = Boolean(scrape.hqAddress || scrape.hqCity);
+    if (!hasExplicitHqFooter) {
+      finalCity = "";
+      finalState = "";
+      finalCountry = "";
+      finalAddress = "";
+    }
+    if (!scrape.organizerCandidate && !scrape.jsonLdOrgName) {
+      finalOrgName = "";
+      finalOrgVerified = false;
+    }
+  }
+  // Hijacked / gambling / domain misuse -> score <= 5 and blank organizer + ALL contacts & location
+  if (isHijackedDomain) {
+    finalScore = Math.min(finalScore, 5);
+    finalOrgName = "";
+    finalOrgVerified = false;
+    finalEmails = [];
+    finalPhones = [];
+    finalAddress = "";
+    finalCity = "";
+    finalState = "";
+    finalCountry = "";
   }
   // Trust / social / wellness / charitable / community org caps at 32
   const isDedicatedB2bTrust =

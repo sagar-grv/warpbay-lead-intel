@@ -256,16 +256,13 @@ export function cleanEmail(raw: string): string | null {
   let [local, domain] = atParts;
   if (!local || !domain || !domain.includes(".") || domain.endsWith(".")) return null;
 
+  // Drop duplicated local-part tokens like adminadmin, infoinfo, testtest
+  if (/^([a-z0-9]{3,})\1$/i.test(local)) return null;
+
   const labelPrefixes: Array<[RegExp, string]> = [
     [/^(?:general\s*)?inquiries(hello|info|contact|sales)$/, "$1"],
     [/^information(info|contact|hello)$/, "$1"],
     [/^email(info|hello|contact|success|sales|support)$/, "$1"],
-    [/^(partnerships)\1$/, "$1"],
-    [/^(press)\1$/, "$1"],
-    [/^(info)\1$/, "$1"],
-    [/^(contact)\1$/, "$1"],
-    [/^(hello)\1$/, "$1"],
-    [/^(sales)\1$/, "$1"],
   ];
   for (const [re, rep] of labelPrefixes) {
     if (re.test(local)) {
@@ -525,6 +522,8 @@ export function cleanPhone(raw: string): string | null {
   if (!trimmed || /^[-–—]/.test(trimmed) || /[a-zA-Z]/.test(trimmed)) return null;
   const digits = trimmed.replace(/\D/g, "");
   if (digits.length < 10 || digits.length > 15) return null;
+  // Reject invalid NANP (+1) numbers that do not have exactly 10 national digits (total 11 digits)
+  if (/^\+1(?:[\s().-]|$)/.test(trimmed) && digits.length !== 11) return null;
   // Reject malformed glued country code on 10-digit unspaced Indian/local mobile (e.g. +9422255221)
   if (/^\+[6-9]\d{9}$/.test(trimmed)) return null;
   // Reject repeated single digit or placeholder/sequential patterns (1234, 4000 1234, 12345, 00000, 99999, etc.)
@@ -681,13 +680,28 @@ export function isVenueOnlyAddress(raw: string): boolean {
 }
 
 export function sanitizeAddress(raw: string): string {
-  // Strip leading labels (Location, Address, Contact, Head Office) and trailing CTA/contact tails cleanly
+  // Reject person + title/phone lines BEFORE stripping embedded phones
+  const prePhoneStrip = raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  if (
+    /(?:^(?:mr\.?|mrs\.?|ms\.?|dr\.?)\s+[A-Z][a-z]+|\b(?:vice\s+president|manager|director|head\s+of|coordinator)\b).*(?:\b(?:mob|mobile|tel|phone|ph)\b\s*[:.]?\s*\+?\d|\+\d[\d\s-]{8,})/i.test(
+      prePhoneStrip
+    ) ||
+    /^[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2},\s*[A-Za-z\s]+?\b(?:mob|mobile|tel|phone)\s*[:.]/i.test(prePhoneStrip)
+  ) {
+    return "";
+  }
+  // Strip leading labels (Location, Address, Contact, Head Office), cut at inline phone/email/map markers & second-office blocks
   const cleaned = raw
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .replace(/^(?:(?:location|address|contact|head\s+office|registered\s+office|corporate\s+office|branch\s+office)\s*[:\-–—]?\s*)+/i, "")
-    .split(/\s+(?:(?:e-?mail|mobile|mob|tel|telephone|phone|ph|call)\b\s*[:\-]|\bcall\s+\+\d|\bemail\s+join\b|\bjoin\s+our\s+commun\w*|\bsubscribe\b|\bnewsletter\b|\bfollow\s+us\b)/i)[0]
+    .split(/\s+(?:(?:t|tel|telephone|phone|ph|mobile|mob|e|e-?mail|call)\b\s*[:\-]|view\s+on\s+map\b|\bcall\s+\+\d|\bemail\s+join\b|\bjoin\s+our\s+commun\w*|\bsubscribe\b|\bnewsletter\b|\bfollow\s+us\b|(?:india|branch|regional|secondary|local|uk|us|usa|singapore|dubai|uae|europe|asia)\s+office\b)/i)[0]
     .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, " ")
+    .replace(/\+?\d[\d\s()-]{8,}\d/g, (match) => {
+      // Keep 5-6 digit postal codes; strip embedded phone numbers (>= 9 digits)
+      return match.replace(/\D/g, "").length >= 9 ? " " : match;
+    })
+    .replace(/\s+[A-Z][A-Za-z\s]{1,25}\b(?:India|UK|USA|UAE|Singapore|Dubai)\s+[A-Z]-?\d+.*$/i, "")
     .replace(/\s+/g, " ")
     .replace(/^[,:;\s-]+|[,:;\s-]+$/g, "")
     .trim();
@@ -979,6 +993,24 @@ export function cleanLegalEntityName(raw: string): string {
       cleaned
     ) ||
     /\b(?:switzerland|germany|holland|netherlands|france|italy|spain|uk|usa|india|singapore|malaysia|dubai|uae|china|japan)\b.*\b(?:contact|sales\s+office|representative\s+office|distributor)\b/i.test(
+      cleaned
+    )
+  ) {
+    return "";
+  }
+  // Reject repeated partner/role-label sequences (e.g. "Partner Outdoor Partner Media Partner Supporting Association")
+  const partnerLabelHits = cleaned.match(/\b(?:partner|supporting\s+association|official\s+partner|media\s+partner|outdoor\s+partner)\b/gi);
+  if (partnerLabelHits && partnerLabelHits.length >= 2) return "";
+  if (/^(?:media|outdoor|official|knowledge|supporting|associate|strategic|event|travel|hospitality|ticketing|logistics)\s+partner$/i.test(cleaned)) {
+    return "";
+  }
+  // Reject navigation imperatives & biography sentence fragments
+  if (/^(?:explore|discover|our\s+businesses|our\s+companies|view(?:\s+all|\s+more)?)\b/i.test(cleaned)) return "";
+  if (/^(?:her|his|he|she)\s+/i.test(cleaned)) return "";
+  if (/\b(?:tenure\s+as|director\s+at|worked\s+as|previously\s+served\s+as|served\s+as\s+director)\b/i.test(cleaned)) return "";
+  // Reject generic service-heading organizer strings
+  if (
+    /^(?:association|congress|conference|exhibition|event|meeting|travel|hospitality)\s+management(?:\s+(?:society|services|company|agency|group))?$/i.test(
       cleaned
     )
   ) {
