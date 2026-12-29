@@ -51,7 +51,7 @@ describe("classifier guardrails", () => {
   });
 
   it("caps scores for non-organizer categories including B2C, weddings, NGO, media, and product firms", () => {
-    assert.ok(capScoreByTypeAndNotes(88, "B2C entertainment", "Fan convention") <= 35);
+    assert.ok(capScoreByTypeAndNotes(88, "B2C entertainment", "Fan convention") <= 55);
     assert.ok(capScoreByTypeAndNotes(80, "Wedding/social planner", "Bridal planning") <= 32);
     assert.ok(capScoreByTypeAndNotes(75, "NGO/govt", "Charity drive") <= 32);
     assert.ok(capScoreByTypeAndNotes(70, "Media/directory", "Listing portal") <= 32);

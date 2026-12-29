@@ -17,6 +17,7 @@ export const CANONICAL_TYPES = [
   "Venue + Organizer",
   "Media + Events",
   "Association (also organizes)",
+  "Government (also organizes)",
   "Event agency",
   "Stall fabrication",
   "Venue",
@@ -78,6 +79,8 @@ export interface AddressCandidate {
   source: ContactSource;
   year?: number;
   isVenue?: boolean;
+  isHqLabel?: boolean;
+  isBranchLabel?: boolean;
 }
 
 export interface ScrapeResult {

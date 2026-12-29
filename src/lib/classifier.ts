@@ -114,12 +114,29 @@ export function mapToCanonicalType(
   }
 
   const hay = `${scrape.title} ${scrape.ogSiteName} ${scrape.metaDescription} ${scrape.headingsText} ${scrape.bodyText}`.toLowerCase();
+  const titleMeta = `${scrape.title} ${scrape.ogSiteName} ${scrape.metaDescription}`.toLowerCase();
   const isMedia = /\b(magazine|news|media\s+portal|journal|publication|editorial|articles|press)\b/i.test(
     `${scrape.title} ${scrape.metaDescription} ${rawType}`
   );
-  const isAssociation = /\b(association|confederation|federation|chamber\s+of\s+commerce|export\s+promotion\s+council|council\s+of\s+india)\b/i.test(
+  const isB2c =
+    /\b(consumer\s+expo|consumer\s+fair|fan\s+con(?:vention)?|comic\s+con|book\s+fair|literature\s+festival|lit\s+fest|pop\s+culture|public\s+tickets|general\s+public|flea\s+market|bridal\s+show|lifestyle\s+exhibition|food\s+festival|cosplay)\b/i.test(
+      `${titleMeta} ${scrape.headingsText.toLowerCase()}`
+    ) || /\b(public\s+tickets|visitor\s+tickets\s+for\s+general\s+public)\b/i.test(hay);
+  const isGovernment =
+    /\.(gov|nic)\.[a-z]{2}$/i.test(getRootDomain(scrape.finalDomain || scrape.domain)) ||
+    /\b(department\s+of|ministry\s+of|government\s+of|govt\.?\s+of|nodal\s+agency|state\s+government|directorate\s+of)\b/i.test(
+      `${scrape.title} ${scrape.organizerCandidate || ""} ${scrape.footerText}`
+    );
+  const isAssociation = /\b(association|confederation|federation|chamber\s+of\s+commerce|export\s+promotion\s+council|council\s+of\s+india|council)\b/i.test(
     `${scrape.title} ${scrape.organizerCandidate || ""} ${scrape.jsonLdOrgName}`
   );
+  const hasVenueOwnership =
+    /\b(venue\s+operator|hall\s+rental|book\s+a\s+hall|host\s+your\s+event\s+at|our\s+halls|exhibition\s+centre\s+owner|own\s+shows?)\b/i.test(
+      hay
+    ) ||
+    /\b(exhibition\s+cent(?:er|re)|convention\s+cent(?:er|re)|trade\s+expositions?)\b/i.test(
+      `${scrape.title} ${scrape.jsonLdOrgName} ${scrape.organizerCandidate || ""}`
+    );
   const hasOwnShowsMention = /\bown\s+shows?\b|\bflagship\s+shows?\b|\bupcoming\s+exhibitions?\b|\bbook\s+(?:a|your)\s+stall\b|\bexhibitor\s+registration\b/i.test(
     hay
   );
@@ -136,10 +153,13 @@ export function mapToCanonicalType(
   const lt = (rawType || "").toLowerCase();
   const ev = (rawEventType || "").toLowerCase();
   if (signals.isStallFabInTitle && !signals.hasOwnRegistrationProof) return "Stall fabrication";
-  if (signals.isVenueInTitle && (signals.hasOwnRegistrationProof || hasOwnShowsMention || signals.positiveSignals.length >= 2)) {
+  // B2C cap applies even if exhibitor/sponsor signals exist
+  if (isB2c || /b2c|entertainment|concert|fan\s+con/.test(lt)) return "B2C expo";
+  // Venue + Organizer strictly requires venue ownership/operator signals + own shows (not mere venue mention!)
+  if (hasVenueOwnership && (signals.hasOwnRegistrationProof || hasOwnShowsMention)) {
     return "Venue + Organizer";
   }
-  if (signals.isVenueInTitle && !signals.hasOwnRegistrationProof && !hasOwnShowsMention) return "Venue";
+  if (hasVenueOwnership && !signals.hasOwnRegistrationProof && !hasOwnShowsMention) return "Venue";
   if (/hotel|hospitality|resort/.test(lt)) return "Hotel / venue";
   if (/training|education|academy|course|bootcamp/.test(lt)) return "Training provider";
   if (/stall|booth|stand\s+builder|exhibition\s+contractor/.test(lt)) return "Stall fabrication";
@@ -147,14 +167,15 @@ export function mapToCanonicalType(
   if (/agency|pco|mice|dmc|pr\s+agency|marketing|wedding|social\s+planner|digital\s+agency/.test(lt)) {
     if (!signals.hasOwnRegistrationProof) return "Event agency";
   }
-  if (/b2c|entertainment|concert|fan\s+con/.test(lt)) return "B2C expo";
+  if (isGovernment && (signals.hasOwnRegistrationProof || /expo|trade\s+fair|summit|conference|exhibition|congress/i.test(hay))) {
+    return "Government (also organizes)";
+  }
   if (isMedia && /summit|conference|forum|event|expo/.test(`${hay} ${lt} ${ev}`) && !/\bb2b\s+expo\b/.test(hay)) {
     return "Media + Events";
   }
-  if (isAssociation && (signals.hasOwnRegistrationProof || /trade\s+fair|expo|exhibition/.test(hay))) {
+  if (isAssociation && (signals.hasOwnRegistrationProof || /trade\s+fair|expo|exhibition|congress|conference/i.test(hay))) {
     return "Association (also organizes)";
   }
-  if (/venue\s*\+\s*organi[sz]er/.test(lt)) return "Venue + Organizer";
   if (/media\s*\+\s*events/.test(lt)) return "Media + Events";
   if (/^venue$/.test(lt)) return "Venue";
 
@@ -202,22 +223,26 @@ export function capScoreByTypeAndNotes(
     return ctx.hasEvidenceOnError ? Math.max(40, Math.min(finalScore || 45, 50)) : 20;
   }
 
-  // 0-9: dead, parked, for sale, placeholder, closed, unrelated
+  // 0-9: dead, parked, for sale, placeholder ONLY (never override live Association/Government/Organizer!)
+  const isLiveTypedOrg = /association\s*\(also organizes\)|government\s*\(also organizes\)|^organizer|venue\s*\+\s*organi[sz]er/.test(lowerType);
   if (
     ctx.siteState === "for_sale" ||
     ctx.siteState === "parked" ||
     ctx.siteState === "placeholder" ||
     ctx.siteState === "dead" ||
-    /dead\s*\/\s*parked|dead|for sale|expired|parked|placeholder|closed|unrelated/.test(lowerType) ||
-    /domain for sale|domain expired|domain auction|inactive or placeholder|website down/.test(
-      lowerNotes
-    )
+    /dead\s*\/\s*parked|for sale|expired|parked|placeholder|unrelated/.test(lowerType) ||
+    (!isLiveTypedOrg && /domain for sale|domain expired|domain auction|inactive or placeholder|website down/.test(lowerNotes))
   ) {
     return Math.min(finalScore, 9);
   }
 
   if (/not checked/.test(lowerType)) {
     return Math.min(finalScore, 15);
+  }
+
+  // B2C expo caps strictly at 55 (even when exhibitor/sponsor signals exist)
+  if (/b2c\s+expo|b2c\s+entertainment/.test(lowerType)) {
+    return Math.min(finalScore, 55);
   }
 
   // 10-19: stall fabrication, booth builder, venue-only, hotel, training, AV/registration supplier
@@ -232,13 +257,13 @@ export function capScoreByTypeAndNotes(
     return Math.min(finalScore, 19);
   }
 
-  // 20-32: event agency, PCO, MICE, DMC, production, marketing, PR, digital, experiential, B2C, wedding
+  // 20-32: event agency, PCO, MICE, DMC, production, marketing, PR, digital, experiential, wedding
   const isGenuineHybrid =
     /organi[sz]er\s*\+\s*agency/.test(lowerType) && Boolean(ctx.hasRecurringOwnB2BEvent);
-  if (!isGenuineHybrid && !isVenuePlusOrg) {
+  if (!isGenuineHybrid && !isVenuePlusOrg && !isLiveTypedOrg) {
     if (
       ctx.hasClientWorkSignals ||
-      /(event agency|event-service|marketing\/?pr agency|marketing agency|pr agency|digital agency|production agency|experiential|dmc|travel agency|pco|mice agency|directory|media\/directory|ngo\/?govt|wedding\/?social|b2c\s+expo|b2c entertainment|product\/?service company|exhibitor\/?participant|other company)/.test(
+      /(event agency|event-service|marketing\/?pr agency|marketing agency|pr agency|digital agency|production agency|experiential|dmc|travel agency|pco|mice agency|directory|media\/directory|ngo\/?govt|wedding\/?social|product\/?service company|exhibitor\/?participant|other company)/.test(
         lowerType
       ) ||
       /not an (event )?organizer|not a (b2b|trade show)( expo)? organizer|no b2b trade show focus|no organizer signals|pco\/mice planner|we produce events for brands/.test(
@@ -259,9 +284,18 @@ export function capScoreByTypeAndNotes(
     return Math.max(60, Math.min(finalScore, 72));
   }
 
-  // Association (also organizes) caps at 84 unless reclassified as Organizer
+  // Government (also organizes) caps at 84 (floor 70 when own event proof exists)
+  if (/government\s*\(also organizes\)/.test(lowerType)) {
+    return ctx.hasRecurringOwnB2BEvent || ctx.hasClearLegalOrganizer
+      ? Math.max(70, Math.min(finalScore, 84))
+      : Math.min(finalScore, 84);
+  }
+
+  // Association (also organizes) caps at 84, floor 70 when live with event proof!
   if (/association\s*\(also organizes\)/.test(lowerType)) {
-    return Math.min(finalScore, 84);
+    return ctx.hasRecurringOwnB2BEvent || ctx.hasClearLegalOrganizer
+      ? Math.max(70, Math.min(finalScore, 84))
+      : Math.min(finalScore, 84);
   }
 
   // 72-84: Venue + Organizer (deterministic floor + cap!)
@@ -714,18 +748,21 @@ function classifyHeuristic(
 
   if (scrape.siteState === "server_error") {
     const hasEvidence = scrape.emails.length > 0 || Boolean(scrape.organizerCandidate);
+    const isTls = /CERT_|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME/i.test(scrape.error || "");
     return {
       website: scrape.inputUrl,
       companyOrEventName: guessNameFromDomain(scrape.domain),
       type: "Server error (verify)",
       eventType: "",
-      score: hasEvidence ? 45 : 20,
+      score: isTls ? 25 : hasEvidence ? 45 : 20,
       organizerName: "",
       organizerVerified: false,
       emails: scrape.emails,
       phones: scrape.phones,
       ...baseLocation,
-      notes: `HTTP ${scrape.httpStatus ?? "5xx"}; temporary server error, retry later${hasEvidence ? " (real contact preserved)" : ""}`,
+      notes: isTls
+        ? `TLS certificate error (${scrape.error || "cert invalid"}); retry HTTP/www or verify manually`
+        : `HTTP ${scrape.httpStatus ?? "5xx"}; temporary server error, retry later${hasEvidence ? " (real contact preserved)" : ""}`,
       status: "error",
       siteState: scrape.siteState,
       httpStatus: scrape.httpStatus,
@@ -912,11 +949,26 @@ function classifyHeuristic(
   let baseHeuristicScore = rawScore;
   if (isJsShellOrganizer && baseHeuristicScore < 55) baseHeuristicScore = 58;
   if (isStaleOrganizer && baseHeuristicScore < 65) baseHeuristicScore = 66;
+  if (
+    /^Organizer/.test(canonicalType) &&
+    organizer.verified &&
+    (signals.hasOwnRegistrationProof || (signals.hasDatedUpcomingEvent && signals.positiveWeight >= 20)) &&
+    baseHeuristicScore < 70
+  ) {
+    baseHeuristicScore = 72;
+  }
+  if (
+    (canonicalType === "Association (also organizes)" || canonicalType === "Government (also organizes)") &&
+    (signals.hasOwnRegistrationProof || signals.hasDatedUpcomingEvent) &&
+    baseHeuristicScore < 70
+  ) {
+    baseHeuristicScore = 72;
+  }
   if (canonicalType === "Not checked") baseHeuristicScore = 15;
 
   const score = capScoreByTypeAndNotes(baseHeuristicScore, canonicalType, "", {
     hasClearLegalOrganizer: organizer.verified && signals.hasDatedUpcomingEvent && !signals.hasOldEditionOnly,
-    hasRecurringOwnB2BEvent,
+    hasRecurringOwnB2BEvent: hasRecurringOwnB2BEvent || (signals.hasOwnRegistrationProof && signals.hasDatedUpcomingEvent),
     hasClientWorkSignals: signals.hasClientWorkSignals && !signals.isStallFabInTitle,
     isStallOrVenueOnly: canonicalType === "Stall fabrication" || canonicalType === "Venue",
     isVenuePlusOrganizer: isCanonicalVenuePlus,
@@ -930,12 +982,15 @@ function classifyHeuristic(
   });
 
   const baseNote = buildLeadNotes(scrape, signals, organizer, canonicalType, score);
-  const notes =
+  let notes =
     canonicalType === "Not checked"
       ? "JS-rendered site / insufficient HTML text; verify manually"
       : isJsShellOrganizer
       ? `${baseNote ? `${baseNote}; ` : ""}JS-rendered shell (meta/sitemap evidence only); verify`
       : baseNote;
+  if (canonicalType === "Government (also organizes)" && !/government organizer/i.test(notes)) {
+    notes = `Government organizer${notes ? `; ${notes}` : ""}`;
+  }
 
   return {
     website: scrape.inputUrl,
@@ -1343,13 +1398,27 @@ export async function classifyWebsite(
       adjustedScore < 82
     ) {
       adjustedScore = Math.max(adjustedScore, isBrandFallback ? 82 : 85);
+    } else if (
+      /^Organizer/.test(canonicalType) &&
+      finalOrgVerified &&
+      (signals.hasOwnRegistrationProof || signals.hasDatedUpcomingEvent) &&
+      adjustedScore < 70
+    ) {
+      adjustedScore = 72;
+    }
+    if (
+      (canonicalType === "Association (also organizes)" || canonicalType === "Government (also organizes)") &&
+      (signals.hasOwnRegistrationProof || signals.hasDatedUpcomingEvent) &&
+      adjustedScore < 70
+    ) {
+      adjustedScore = 72;
     }
     if (canonicalType === "Not checked") adjustedScore = 15;
 
     let finalScore = capScoreByTypeAndNotes(adjustedScore, canonicalType, parsed.notes || "", {
       hasClearLegalOrganizer:
         finalOrgVerified && signals.hasDatedUpcomingEvent && !signals.hasOldEditionOnly,
-      hasRecurringOwnB2BEvent,
+      hasRecurringOwnB2BEvent: hasRecurringOwnB2BEvent || (signals.hasOwnRegistrationProof && signals.hasDatedUpcomingEvent),
       hasClientWorkSignals: signals.hasClientWorkSignals && !signals.isStallFabInTitle,
       isStallOrVenueOnly: canonicalType === "Stall fabrication" || canonicalType === "Venue",
       isVenuePlusOrganizer,
@@ -1376,6 +1445,9 @@ export async function classifyWebsite(
       finalScore
     );
     let finalNotes = baseNotes && !/^signals:/i.test(baseNotes) ? baseNotes : fallbackNote;
+    if (canonicalType === "Government (also organizes)" && !/government organizer/i.test(finalNotes)) {
+      finalNotes = `Government organizer; ${finalNotes}`;
+    }
     if (isBrandFallback && !/brand organizer/i.test(finalNotes)) {
       finalNotes = `Brand organizer, legal entity not listed; ${finalNotes}`;
     }

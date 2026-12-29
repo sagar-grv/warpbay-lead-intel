@@ -1,0 +1,244 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  capScoreByTypeAndNotes,
+  classifyWebsite,
+  detectSignals,
+  mapToCanonicalType,
+} from "@/lib/classifier";
+import {
+  cleanEmail,
+  cleanLegalEntityName,
+  fetchWithVariantFallback,
+  parseScrapeFromHtml,
+  sanitizeAddress,
+} from "@/lib/scraper";
+
+describe("unseen-batch generic patterns", () => {
+  it("1. rejects IP addresses, malformed TLDs, and Cloudflare/520 challenge page contacts", () => {
+    assert.equal(cleanEmail("admin@192.168.1.1"), null);
+    assert.equal(cleanEmail("user@10.0.0.1"), null);
+    assert.equal(cleanEmail("bad@domain.123"), null);
+    assert.equal(cleanEmail("not-an-email"), null);
+    assert.equal(cleanEmail("info@validexpo.com"), "info@validexpo.com");
+
+    const cfHtml = `<html><head><title>Attention Required! | Cloudflare</title></head><body>
+      <p>Sorry, you have been blocked. Cloudflare Ray ID: abc123. Your IP: 1.2.3.4</p>
+      <p>Contact support@blocked.example or +91 9876543210</p>
+      <footer>Address: 12 Main Rd, Mumbai 400001</footer>
+    </body></html>`;
+    const cfScrape = parseScrapeFromHtml("https://waf.example", "https://waf.example", 403, cfHtml);
+    assert.equal(cfScrape.siteState, "blocked");
+    assert.deepEqual(cfScrape.emails, []);
+    assert.deepEqual(cfScrape.phones, []);
+    assert.equal(cfScrape.hqAddress, "");
+    assert.equal(cfScrape.organizerCandidate, "");
+
+    const cf520 = parseScrapeFromHtml(
+      "https://err520.example",
+      "https://err520.example",
+      200,
+      `<html><head><title>Error 520</title></head><body><p>Web server is returning an unknown error. Cloudflare Ray ID: xyz. abuse@err520.example</p></body></html>`
+    );
+    assert.equal(cf520.siteState, "blocked");
+    assert.deepEqual(cf520.emails, []);
+  });
+
+  it("1b. deprioritizes privacy@, webmaster@, careers@, itsupport@ when real organizer emails exist", () => {
+    const html = `<html><head><title>Sample Expo 2027</title></head><body>
+      <footer>
+        <p>privacy@sample-expo.example | careers@sample-expo.example | webmaster@sample-expo.example | itsupport@sample-expo.example</p>
+        <p>sales@sample-expo.example | info@sample-expo.example</p>
+      </footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://sample-expo.example", "https://sample-expo.example", 200, html);
+    assert.ok(scrape.emails.includes("sales@sample-expo.example"));
+    assert.ok(scrape.emails.includes("info@sample-expo.example"));
+    assert.ok(!scrape.emails.some((e) => /^(privacy|careers|webmaster|itsupport)@/.test(e)));
+  });
+
+  it("2. excludes emails and phones inside directory, member list, MSME-DI, speaker, and sponsor sections", () => {
+    const html = `<html><head><title>Trade Show 2027</title></head><body>
+      <section class="member-list"><h3>Member List</h3>
+        <a href="mailto:member@other.example">member@other.example</a>
+        <a href="tel:+919999888877">+91 99998 88877</a>
+      </section>
+      <section id="msme-di"><h3>MSME DI Directory</h3>
+        <p>officer@msmedi.gov.in | +91 11 2222 3333</p>
+      </section>
+      <footer><p>info@realtrade.example | +91 22 4444 5555</p></footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://realtrade.example", "https://realtrade.example", 200, html);
+    assert.deepEqual(scrape.emails, ["info@realtrade.example"]);
+    assert.ok(!scrape.phones.some((p) => p.includes("88877")));
+    assert.ok(!scrape.phones.some((p) => p.includes("2222")));
+  });
+
+  it("3. DNS fail on bare domain retries www; cert expired tries http and does not mark Dead 5", async () => {
+    const dnsTried: string[] = [];
+    const res1 = await fetchWithVariantFallback("https://sample-org.example", 5000, {
+      lookupDns: async (h) => {
+        dnsTried.push(h);
+        if (h === "sample-org.example") throw new Error("ENOTFOUND");
+        return [{ address: "93.184.216.34" }];
+      },
+      fetchUrl: async (u) => ({
+        status: 200,
+        finalUrl: u,
+        html: "<html><head><title>Sample Org</title></head><body>" + "x".repeat(400) + "</body></html>",
+      }),
+    });
+    assert.ok(dnsTried.includes("www.sample-org.example"));
+    assert.equal(res1.fetched?.status, 200);
+    assert.equal(res1.fetched?.finalUrl, "https://www.sample-org.example");
+
+    const fetchTried: string[] = [];
+    const res2 = await fetchWithVariantFallback("https://cert-bad.example", 5000, {
+      lookupDns: async () => [{ address: "93.184.216.34" }],
+      fetchUrl: async (u) => {
+        fetchTried.push(u);
+        if (u.startsWith("https://")) {
+          const e = new Error("fetch failed") as Error & { cause: { code: string } };
+          e.cause = { code: "CERT_HAS_EXPIRED" };
+          throw e;
+        }
+        return {
+          status: 200,
+          finalUrl: u,
+          html: "<html><head><title>Recovered Over HTTP</title></head><body>" + "y".repeat(400) + "</body></html>",
+        };
+      },
+    });
+    assert.ok(fetchTried.includes("http://cert-bad.example"));
+    assert.equal(res2.fetched?.status, 200);
+    assert.equal(res2.fetched?.finalUrl, "http://cert-bad.example");
+
+    const res3 = await fetchWithVariantFallback("https://all-tls-bad.example", 5000, {
+      lookupDns: async () => [{ address: "93.184.216.34" }],
+      fetchUrl: async () => {
+        const e = new Error("fetch failed") as Error & { cause: { code: string } };
+        e.cause = { code: "CERT_HAS_EXPIRED" };
+        throw e;
+      },
+    });
+    assert.equal(res3.fetched, null);
+    assert.equal(res3.siteStateOverride, "server_error");
+    const row3 = await classifyWebsite(
+      {
+        ...parseScrapeFromHtml("https://all-tls-bad.example", "https://all-tls-bad.example", null, ""),
+        siteState: "server_error",
+        error: res3.error,
+      },
+      { provider: "heuristic" }
+    );
+    assert.equal(row3.type, "Server error (verify)");
+    assert.ok(row3.score >= 20 && row3.score <= 30, `Expected 20-30, got ${row3.score}`);
+  });
+
+  it("4. caps B2C expo at 55 and classifies Government / Federation organizers accurately", async () => {
+    const b2c = parseScrapeFromHtml(
+      "https://popfest.example",
+      "https://popfest.example",
+      200,
+      `<html><head><title>Metro Comic Con & Pop Culture Fair 2027</title></head><body>
+        <p>Public tickets open for general public! Book your stall, sponsor opportunities, exhibitor registration.</p>
+        <footer><p>Organised by Pop Events Pvt. Ltd. | info@popfest.example</p></footer>
+      </body></html>`
+    );
+    const b2cRow = await classifyWebsite(b2c, { provider: "heuristic" });
+    assert.equal(b2cRow.type, "B2C expo");
+    assert.ok(b2cRow.score <= 55, `Expected <=55 for B2C expo, got ${b2cRow.score}`);
+
+    const govt = parseScrapeFromHtml(
+      "https://industryexpo.gov.in",
+      "https://industryexpo.gov.in",
+      200,
+      `<html><head><title>National Industry Expo 2027</title></head><body>
+        <p>Organised by Department of Commerce, Ministry of Industry. Exhibitor registration and delegate registration open.</p>
+        <footer><p>Government of India | info@industryexpo.gov.in</p></footer>
+      </body></html>`
+    );
+    const govtRow = await classifyWebsite(govt, { provider: "heuristic" });
+    assert.equal(govtRow.type, "Government (also organizes)");
+    assert.ok(govtRow.score >= 70 && govtRow.score <= 84, `Expected 70-84, got ${govtRow.score}`);
+    assert.match(govtRow.notes, /Government organizer/i);
+
+    const fed = parseScrapeFromHtml(
+      "https://samplecongress.org",
+      "https://samplecongress.org",
+      200,
+      `<html><head><title>Annual Engineering Congress 2027</title></head><body>
+        <p>Organised by National Engineering Federation. Delegate registration and conference sessions.</p>
+        <footer><p>National Engineering Federation | info@samplecongress.org</p></footer>
+      </body></html>`
+    );
+    const fedRow = await classifyWebsite(fed, { provider: "heuristic" });
+    assert.equal(fedRow.type, "Association (also organizes)");
+    assert.ok(fedRow.score >= 70 && fedRow.score <= 84, `Expected 70-84, got ${fedRow.score}`);
+  });
+
+  it("5. prefers local Indian subsidiary & HQ over global parent PLC/GmbH", () => {
+    const html = `<html><head><title>Industrial Show India 2027</title></head><body>
+      <p>Organised by GlobalParent PLC. Event held in India. Book your stall.</p>
+      <footer>
+        <p>GlobalParent India Pvt. Ltd. | Branch Office: 99 Side Rd, Pune 411001 | Registered Office: 10 Corporate Tower, Mumbai 400051</p>
+        <p>info@industrialshow.in | +91 22 6666 7777</p>
+      </footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://industrialshow.in", "https://industrialshow.in", 200, html);
+    assert.equal(scrape.organizerCandidate, "GlobalParent India Pvt. Ltd");
+    assert.equal(scrape.hqCity, "Mumbai");
+    assert.equal(scrape.hqCountry, "India");
+    assert.ok((scrape.coOrganizers || []).some((c) => c.includes("GlobalParent PLC")));
+  });
+
+  it("6. Association never drops to 0-9 on live site; mentioning venue alone never triggers Venue + Organizer", async () => {
+    // Regression for live Association getting capped to 9 due to generic word in notes
+    assert.equal(
+      capScoreByTypeAndNotes(78, "Association (also organizes)", "2024 edition closed; next edition 2027", {
+        siteState: "ok",
+        hasRecurringOwnB2BEvent: true,
+      }),
+      78
+    );
+
+    // Mentioning venue name without venue ownership must stay Organizer, NOT Venue + Organizer
+    const regularOrg = parseScrapeFromHtml(
+      "https://techconf.example",
+      "https://techconf.example",
+      200,
+      `<html><head><title>Cloud Tech Summit 2027</title></head><body>
+        <p>Event venue: Metro Convention Center, Bengaluru. Delegate registration and sponsorship open.</p>
+        <footer><p>Organised by Cloud Conf LLP | info@techconf.example | Address: 12 MG Road, Bengaluru 560001</p></footer>
+      </body></html>`
+    );
+    const sig = detectSignals(regularOrg);
+    const mapped = mapToCanonicalType("Organizer", "", regularOrg, sig);
+    assert.notEqual(mapped, "Venue + Organizer");
+    const row = await classifyWebsite(regularOrg, { provider: "heuristic" });
+    assert.ok(row.score >= 70, `Expected >=70 for clear B2B conference organizer, got ${row.score}`);
+  });
+
+  it("7. rejects bad address lines, strips slogans/Team prefix/CHS societies, and uses Association House trigger", () => {
+    assert.equal(sanitizeAddress("Home > Contact 12 Main Rd, Mumbai 400001"), "");
+    assert.equal(sanitizeAddress("Fill out the form below, Tower B, Pune 411001"), "");
+    assert.equal(sanitizeAddress("Mr. Rahul Sharma +91 9876543210 Road 5"), "");
+    assert.equal(sanitizeAddress("Secretariat: Room 4"), "");
+
+    assert.equal(cleanLegalEntityName("Team Acme Trade Pvt. Ltd."), "Acme Trade Pvt. Ltd.");
+    assert.equal(cleanLegalEntityName("Beta Expos Ltd since 1998"), "Beta Expos Ltd");
+    assert.equal(cleanLegalEntityName("Sunrise Premises Co-operative Housing Society Ltd"), "");
+    assert.equal(cleanLegalEntityName("Royal Tower CHS"), "");
+
+    const assocHouse = parseScrapeFromHtml(
+      "https://assoc-house.example",
+      "https://assoc-house.example",
+      200,
+      `<html><head><title>Trade Expo 2027</title></head><body>
+        <p>Annual exhibition presented by Allied Builders Association.</p>
+        <footer><p>Address: Association House, 10 Connaught Rd, New Delhi 110001</p></footer>
+      </body></html>`
+    );
+    assert.ok(assocHouse.organizerCandidate?.includes("Allied Builders Association"));
+  });
+});
