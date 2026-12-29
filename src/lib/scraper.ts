@@ -290,12 +290,27 @@ export function cleanEmail(raw: string): string | null {
     return null;
   }
   if (NOISE_EMAIL_SUBSTRINGS.some((s) => email.includes(s))) return null;
+  // Unconditionally drop privacy/data-protection/DPO/legal/compliance/grievance emails even if sole email
+  if (HARD_DROP_EMAIL_RE.test(email)) return null;
+  // Drop placeholder emails on free-mail or dummy domains
+  if (
+    PLACEHOLDER_FREE_EMAIL_RE.test(email) &&
+    (FREE_EMAIL_DOMAINS.has(getRootDomain(email)) || /^(test|example|domain|email|demo|sample)\./i.test(hostPart))
+  ) {
+    return null;
+  }
   if (/^(test|user|name|yourname|email)@(test|address|domain|email)\./.test(email)) return null;
   return email;
 }
 
+export const HARD_DROP_EMAIL_RE =
+  /^(privacy|privacy[-_.]?policy|dataprotection|data[-_.]?protection|protecciondedatos|dpo|gdpr|legal|compliance|grievance|abuse|postmaster|noreply|no-reply|donotreply|do-not-reply|mailer-daemon)@/i;
+
+export const PLACEHOLDER_FREE_EMAIL_RE =
+  /^(abc|abcd|xyz|test|testing|demo|sample|example|yourname|your\.name|name|user|placeholder|dummy|fake|johndoe|john\.doe|janedoe|temp)@/i;
+
 export const LOW_PRIORITY_INBOX_RE =
-  /^(privacy|itsupport|it-support|it\.support|webmaster|careers?|hr|jobs?|abuse|postmaster|dpo|legal|noreply|no-reply|directory)@/i;
+  /^(privacy|itsupport|it-support|it\.support|webmaster|careers?|hr|jobs?|abuse|postmaster|dpo|legal|compliance|grievance|noreply|no-reply|directory)@/i;
 
 const PREFERRED_ORGANIZER_INBOX_RE =
   /^(info|sales|expo|exhibition|exhibitions|visitor|visitors|delegate|delegates|conference|summit|contact|enquiry|inquiry|marketing|hello|admin|desk|partnerships|support|registration|bookings?)@/i;
@@ -393,6 +408,18 @@ export function normalizeCityName(raw: string): string {
   return s;
 }
 
+const CITY_ADDRESS_NOISE_RE =
+  /\b(road|rd\.?|street|st\.?|avenue|ave\.?|lane|marg|nagar|sector|block|phase|plot|floor|tower|plaza|complex|house|building|bldg|centre|center|district|estate|park|enclave|suite|office|level|wing|highway|hwy|circle|chowk|bypass|opposite|near|po\s+box|p\.?o\.?\s+box|pin|zip|mall|campus|parkway|boulevard|blvd)\b/i;
+
+export function sanitizeCityName(raw: string): string {
+  const s = (raw || "").replace(/\s+/g, " ").trim();
+  if (!s || s.length < 2 || s.length > 36) return "";
+  if (/[,;|\/\n\d]/.test(s)) return "";
+  if (CITY_ADDRESS_NOISE_RE.test(s)) return "";
+  if (s.split(/\s+/).length > 3) return "";
+  return normalizeCityName(s);
+}
+
 const NON_ORG_EMAIL_SECTION_RE =
   /\b(exhibitor|exhibitors|exhibitor\s+list|speaker|speakers|speaker\s+list|sponsor|sponsors|sponsor\s+list|partner|partners|partner\s+list|media\s+partner|directory|member\s+list|members|msme[\s-]*di|msme|nodal|delegate\s+list|attendee|vendor\s+list|testimonial|client\s+list)\b/i;
 
@@ -488,17 +515,32 @@ export function cleanPhone(raw: string): string | null {
   if (!trimmed || /^[-–—]/.test(trimmed) || /[a-zA-Z]/.test(trimmed)) return null;
   const digits = trimmed.replace(/\D/g, "");
   if (digits.length < 10 || digits.length > 15) return null;
+  // Reject repeated single digit or placeholder/sequential patterns (12345, 00000, 123-12345, etc.)
   if (/^(\d)\1{7,}$/.test(digits)) return null;
+  if (/(?:12345|23456|34567|45678|56789|98765|00000|11111|22222|33333|44444|55555|66666|77777|88888|99999)/.test(digits)) {
+    return null;
+  }
+  if (/123[\s.-]*12345/i.test(trimmed) || /^(?:0123456789|1234567890|0987654321|9876543210)$/.test(digits.slice(-10))) {
+    return null;
+  }
+  // Reject year-prefixed hyphen IDs (e.g. 2024-123456, 2025-001234, CVE-like numeric tail)
+  if (/^(?:19|20)\d{2}\s*[-–]\s*\d{4,10}$/.test(trimmed)) return null;
   if (/^(19|20)\d{2}\s+\d{4}\s*[-–]\s*\d{4}$/.test(trimmed)) return null;
   if (/^(19|20)\d{2}(19|20)\d{2}/.test(digits)) return null;
   if (/^\d{4}\s*[-–]\s*\d{4}$/.test(trimmed)) return null;
   if (/^00\d{2}-/.test(trimmed)) return null;
   // Reject 6-digit Indian pincodes / short numbers
   if (digits.length === 6) return null;
-  if (!trimmed.startsWith("+") && !/[\s()-]/.test(trimmed) && digits.length >= 13) return null;
+  // Reject unformatted bare digit strings >= 12 digits (usually company reg numbers / timestamps / IDs)
+  if (!trimmed.startsWith("+") && !/[\s()-]/.test(trimmed) && digits.length >= 12) return null;
   if (/^1[678]\d{11}$/.test(digits)) return null;
   return trimmed;
 }
+
+const NON_PHONE_ID_BEFORE_RE =
+  /\b(?:reg(?:istration)?\.?\s*(?:no|num|number|#)?|company\s*(?:no|reg|registration|id)|co\.?\s*reg|roc|cin|ssm|uen|cr\s*no|vat|gst|tin|pan|trn|license\s*(?:no|#)|sdn\.?\s*bhd\.?|llp\s*no|brn|abn|acn|duns|cve|ticket|order|invoice|ref(?:erence)?|case|claim|tracking|serial|policy|account|isbn|issn|doi|patent|application)\b[^A-Za-z0-9]{0,8}$/i;
+
+const NON_PHONE_ID_AFTER_RE = /^\s*[-/]\s*[A-Z]\b|^\s*\)\s*(?:sdn|bhd|ltd|pte)/i;
 
 const FAX_LABEL_RE = /\b(?:telefax|fax|f\s*[:.]\s*)$/i;
 const PHONE_LABEL_RESET_RE = /\b(?:tel|telephone|phone|ph|mob|mobile|call|board|desk|direct|whatsapp|m\s*[:.])\b/i;
@@ -525,6 +567,17 @@ export function extractPhonesWithFaxFilter(
 
     const cleaned = cleanPhone(raw);
     if (!cleaned) continue;
+    const beforeId = rawText.slice(Math.max(0, m.index - 45), m.index);
+    const afterId = rawText.slice(m.index + raw.length, Math.min(rawText.length, m.index + raw.length + 25));
+    // Reject CVE IDs, ticket/order IDs, and company registration numbers (e.g. near Reg No, Co No, brackets, Sdn Bhd)
+    if (
+      NON_PHONE_ID_BEFORE_RE.test(beforeId) ||
+      NON_PHONE_ID_AFTER_RE.test(afterId) ||
+      (/\b(?:sdn\.?\s*bhd\.?|company\s+reg|reg\.?\s*no|cin\s*[:#]?|ssm)\b/i.test(`${beforeId} ${afterId}`) &&
+        !/\b(?:tel|telephone|phone|ph|mob|mobile|call|whatsapp)\b/i.test(beforeId.slice(-18)))
+    ) {
+      continue;
+    }
     const key = normalizePhoneKey(cleaned);
 
     const before = rawText.slice(Math.max(0, m.index - 28), m.index);
@@ -610,14 +663,25 @@ export function isVenueOnlyAddress(raw: string): boolean {
 }
 
 export function sanitizeAddress(raw: string): string {
+  // Strip trailing Email / Mobile / Tel / Phone label + value cleanly if an address precedes it
   const cleaned = raw
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
+    .split(/\s+(?:e-?mail|mobile|mob|tel|telephone|phone|ph)\s*[:\-]/i)[0]
     .replace(/^[,:;\s-]+|[,:;\s-]+$/g, "")
     .trim();
   if (!cleaned || cleaned.length < 10) return "";
+  if (/\b(?:e-?mail|mobile|mob)\s*[:\-]/i.test(cleaned)) return "";
   if (
     /[{}();=<>\[\]↗→•]{1,}|function\s*\(|var\s+\w+\s*=|return\s+(false|true)|emailfld|indexof|document\.|window\.|cookies|captcha|all rights reserved|subscribe|privacy policy|phone number \(optional\)|book a live walkthrough|online registration & abstract|get directions|schedule pick a time|quick links|opening hours|contact person|exhibitor feedback|photo gallery|video gallery|copyright\s*©/i.test(
+      cleaned
+    )
+  ) {
+    return "";
+  }
+  // Reject form text ("Message Submit", "First Name", etc.) & news story sentences
+  if (
+    /\b(message\s+submit|submit\s+message|first\s+name|last\s+name|your\s+message|full\s+name|phone\s+number|email\s+address|privacy\s+consent|subscribe\s+now|read\s+more|published\s+on|posted\s+on|breaking\s+news|press\s+release|according\s+to|reported\s+that|announced\s+today|has\s+announced|have\s+announced|was\s+launched|is\s+pleased\s+to)\b/i.test(
       cleaned
     )
   ) {
@@ -642,6 +706,21 @@ export function sanitizeAddress(raw: string): string {
   }
   if (/^secretariat\s*[:\-]?\s*.{0,16}$/i.test(cleaned)) {
     return "";
+  }
+  // Reject mixed multi-country or multi-office-city strings lacking an explicit HQ label
+  const hasExplicitHq = /\b(registered\s+office|head\s+office|corporate\s+office|headquarters|\bhq\b)\b/i.test(cleaned);
+  if (!hasExplicitHq) {
+    const matchedCountries = new Set<string>();
+    const matchedCities = new Set<string>();
+    for (const h of LOCATION_HINTS) {
+      if (h.pattern.test(cleaned)) {
+        matchedCountries.add(h.country);
+        if (h.city) matchedCities.add(h.city);
+      }
+    }
+    if (matchedCountries.size >= 2 || matchedCities.size >= 3) {
+      return "";
+    }
   }
   const hasAddressSignal =
     /\b(\d{5,6}|floor|road|rd\.?|street|st\.?|marg|sector|plot|tower|plaza|complex|house|building|suite|avenue|ave\.?|nagar|phase|block|bhawan|bldg|lane|highway|hwy|park|estate|layout|enclave)\b/i.test(
@@ -751,7 +830,15 @@ const BUILDING_SOCIETY_RE =
   /\b(?:co-?operative\s+housing\s+society|premises\s+(?:co-?op\.?\s*)?society|co-?op\.?\s+society|\bchs\b|building\s+society|apartment\s+owners)\b/i;
 
 export function cleanLegalEntityName(raw: string): string {
-  let cleaned = raw
+  const preTrim = (raw || "").replace(/\s+/g, " ").trim();
+  if (
+    /^(?:(?:all[- ]in[- ]one|best|top|leading|online|virtual|hybrid|cloud|b2b)\s+)*(?:event\s+management\s+software|management\s+software|event\s+software|event\s+platform|registration\s+(?:platform|software|system)|ticketing\s+(?:platform|software|system)|av\s+rental|audio[\s-]+visual\s+rental|exhibition\s+stand\s+builder|stall\s+design(?:\s+company)?|booth\s+fabrication|conference\s+software|virtual\s+events?\s+platform|event\s+tech(?:nology)?(?:\s+platform)?)$/i.test(
+      preTrim
+    )
+  ) {
+    return "";
+  }
+  let cleaned = preTrim
     .replace(LEGAL_ENTITY_CLEAN_RE, "")
     .replace(/^(?:co-?|jointly\s+)?(?:organi[sz]ed|managed|presented|hosted)\s+by\s*[:\-–—]?\s*/i, "")
     .replace(/^team\s+(?=[A-Z][A-Za-z0-9&.'\s-]{2,})/i, "")
@@ -809,6 +896,24 @@ export function cleanLegalEntityName(raw: string): string {
   if (!cleaned || cleaned.length < 2 || cleaned.length > 90) return "";
   if (NAV_FORBIDDEN_RE.test(cleaned)) return "";
   if (BUILDING_SOCIETY_RE.test(cleaned)) return "";
+  // Reject form labels, dropdown text, GF500/MNC/PLC lists, generic product descriptors, dept function suffixes, and truncated generic legal names
+  if (
+    /\b(company\s+type|select\s+(?:a|an|one|option|country|city|type|category)|choose\s+(?:an?\s+)?option|gf\s*500|\bmnc\b|please\s+select|dropdown|submit\s+form|all\s+categories|sort\s+by|filter\s+by)\b/i.test(
+      cleaned
+    ) ||
+    /(?:^|\s)(?:plc|mnc|llc|sme)\s*[,\/|]\s*(?:plc|mnc|llc|sme)/i.test(cleaned) ||
+    /^(?:(?:all[- ]in[- ]one|best|top|leading|online|virtual|hybrid|cloud|b2b)\s+)*(?:event\s+management\s+software|event\s+software|event\s+platform|registration\s+(?:platform|software|system)|ticketing\s+(?:platform|software|system)|av\s+rental|audio[\s-]+visual\s+rental|exhibition\s+stand\s+builder|stall\s+design(?:\s+company)?|booth\s+fabrication|conference\s+software|virtual\s+events?\s+platform|event\s+tech(?:nology)?(?:\s+platform)?)$/i.test(
+      cleaned
+    ) ||
+    /\b(accreditations?|licensing|permits?|helpdesk|customer\s+support|technical\s+support|support\s+team|ticketing\s+support)\s*$/i.test(
+      cleaned
+    ) ||
+    /^(?:pharmaceuticals?|technologies|technology|industries|solutions?|services?|systems?|holdings?|enterprises?|ventures?|concepts?|productions?|communications?|trading|exports?|imports?|logistics|consultants?|consulting|marketing|digital|media|global|international|group|corporation|company)\s+(?:pvt\.?\s*ltd\.?|private\s+limited|ltd\.?|limited|llp|inc\.?|plc|gmbh|corp\.?)$/i.test(
+      cleaned
+    )
+  ) {
+    return "";
+  }
   if (/^(gmail|yahoo|outlook|hotmail|home|welcome|index|official website|your website)$/i.test(cleaned)) {
     return "";
   }

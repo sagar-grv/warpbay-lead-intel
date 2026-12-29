@@ -16,11 +16,14 @@ import { wrapUntrustedData } from "./prompt-safety";
 import {
   cleanLegalEntityName,
   extractLocationHints,
+  HARD_DROP_EMAIL_RE,
   inferCountryFromPhone,
   LOW_PRIORITY_INBOX_RE,
   normalizeCityName,
   normalizeCountryName,
+  PLACEHOLDER_FREE_EMAIL_RE,
   sanitizeAddress,
+  sanitizeCityName,
 } from "./scraper";
 import { FREE_EMAIL_DOMAINS } from "./keywords";
 import type { AnalyzedRow, CanonicalType, LLMConfig, NegativeSignalHit, ScrapeResult } from "./types";
@@ -105,6 +108,24 @@ export interface CapScoreContext {
   siteState?: ScrapeResult["siteState"];
 }
 
+const SUPPLIER_AV_RE =
+  /\b(av\s+rental|audio[\s-]+visual(?:\s+equipment)?\s+rental|audio[\s-]+visual\s+(?:production|services|solutions|hire|supplier)|event\s+production\s+(?:supplier|company|services|house)|technical\s+production|sound\s+(?:and|&)\s+lighting\s+rental|stage\s+and\s+lighting|lighting\s+rental|led\s+wall\s+rental|projection\s+mapping)\b/i;
+
+const SOFTWARE_PROVIDER_RE =
+  /\b(event\s+management\s+software|event\s+registration\s+software|registration\s+software|ticketing\s+(?:software|platform)|event\s+(?:software|platform|tech\s+platform|app)|virtual\s+event\s+platform|hybrid\s+event\s+platform|all-in-one\s+event\s+platform|badge\s+printing\s+software|check-in\s+(?:software|app)|saas\s+platform|cybersecurity\s+platform|cloud\s+platform)\b/i;
+
+const STALL_BUILDER_RE =
+  /\b(stall\s+(?:design|fabrication|builder|contractor)|booth\s+(?:design|builder|fabrication|contractor)|stand\s+(?:builder|design|fabrication|contractor)|exhibition\s+(?:contractor|stand|booth|stall|design\s+company)|modular\s+(?:stands|booths)|custom\s+exhibit\s+booths?|trade\s+show\s+booths?|exhibit\s+fabrication)\b/i;
+
+const UNRELATED_INDUSTRY_RE =
+  /\b(real\s+estate|housing\s+developer|residential\s+(?:projects?|apartments?|homes?)|property\s+developer|pharma(?:ceutical)?\s+manufacturing|pharmaceutical\s+compan(?:y|ies)|contract\s+manufacturing|api\s+manufacturer|drug\s+manufacturer|infrastructure\s+compan(?:y|ies)|renewable\s+energy|construction\s+and\s+infrastructure|engineering\s+conglomerate|financial\s+services|asset\s+management|mutual\s+fund|insurance|nbfc|lending|wealth\s+management|investment\s+banking|beauty\s+(?:distribution|distributor|products?)|cosmetics?\s+(?:distribution|distributor)|management\s+consulting|it\s+consulting|professional\s+services\s+firm|audit\s+and\s+tax|cybersecurity)\b/i;
+
+const HOTEL_VENUE_EVIDENCE_RE =
+  /\b(hotel\s+rooms?|book\s+a\s+room|guest\s+rooms?|banquet\s+halls?|convention\s+cent(?:er|re)|exhibition\s+cent(?:er|re)|hall\s+rental|book\s+(?:a|our)\s+hall|event\s+venue\s+for\s+hire|ballroom|venue\s+capacity|our\s+venue|conference\s+rooms?\s+available)\b/i;
+
+const NOTES_NON_ORG_CONTRADICTION_RE =
+  /\b(not\s+(?:a\s+)?(?:b2b\s+|trade\s+show\s+|event\s+)?organi[sz]er|rather\s+than\s+(?:an?\s+)?organi[sz]er|supplier\s+rather\s+than|event\s+(?:service\s+|production\s+)?supplier|av\s+(?:rental\s+)?supplier|service\s+provider\s+for\s+clients|software\s+provider|platform\s+provider|event\s+management\s+software|ticketing\s+software|registration\s+software|stall\s+(?:builder|fabrication|design)|booth\s+(?:builder|fabrication|design)|exhibition\s+contractor|not\s+an\s+event\s+company|unrelated\s+(?:company|business|industry))\b/i;
+
 export function mapToCanonicalType(
   rawType: string,
   rawEventType: string,
@@ -188,16 +209,58 @@ export function mapToCanonicalType(
   // Deterministic overrides (prevent LLM drift across runs!)
   const lt = (rawType || "").toLowerCase();
   const ev = (rawEventType || "").toLowerCase();
-  if (signals.isStallFabInTitle && !signals.hasOwnRegistrationProof) return "Stall fabrication";
+  const precCorpus = `${titleMeta} ${rawType} ${extraNotes}`;
+  const hasTrueOwnShowRegistration =
+    /(book\s+(?:a|your)\s+(?:stall|booth)|stall\s+booking|booth\s+booking|visitor\s+registration|delegate\s+registration|exhibitor\s+list|floor\s+plan)/i.test(
+      hay
+    );
+  // 1. Stall builder / booth fabrication / exhibition contractor beat generic organizer words
+  if (
+    signals.isStallFabInTitle ||
+    (STALL_BUILDER_RE.test(precCorpus) && !hasTrueOwnShowRegistration) ||
+    /stall|booth|stand\s+builder|exhibition\s+contractor/.test(lt)
+  ) {
+    if (!signals.hasOwnRegistrationProof || STALL_BUILDER_RE.test(`${titleMeta} ${rawType}`)) {
+      return "Stall fabrication";
+    }
+  }
+  // 2. Software / platform / ticketing / registration software providers beat generic organizer words
+  if (
+    (SOFTWARE_PROVIDER_RE.test(precCorpus) && !hasTrueOwnShowRegistration) ||
+    /\b(software\s+provider|event\s+software|saas|ticketing\s+software|registration\s+software)\b/.test(lt)
+  ) {
+    return "Software provider";
+  }
+  // 3. AV rental / technical production suppliers beat generic organizer words
+  if (SUPPLIER_AV_RE.test(precCorpus) && !hasTrueOwnShowRegistration) {
+    return "Event agency";
+  }
+  // 4. Notes contradiction check — never allow Organizer when notes say not an organizer / supplier / software
+  if (NOTES_NON_ORG_CONTRADICTION_RE.test(extraNotes)) {
+    if (STALL_BUILDER_RE.test(extraNotes)) return "Stall fabrication";
+    if (/\b(software|platform|ticketing|registration\s+software)\b/i.test(extraNotes)) return "Software provider";
+    if (/\b(av|audio|production|supplier|agency|service\s+provider)\b/i.test(extraNotes)) return "Event agency";
+    return "Other company";
+  }
+  // 5. Unrelated industries (real estate, pharma, infrastructure, finance, beauty distribution) -> Other company (0-10)
+  if (
+    UNRELATED_INDUSTRY_RE.test(`${titleMeta} ${extraNotes}`) &&
+    !hasTrueOwnShowRegistration &&
+    !isGovernment &&
+    !isAssociation
+  ) {
+    return "Other company";
+  }
   // B2C cap (55) applies even if Government, Association, or exhibitor/sponsor signals exist
   if (isB2c || /b2c|entertainment|concert|fan\s+con/.test(lt)) return "B2C expo";
   if (hasExplicitVenueOwnership && (signals.hasOwnRegistrationProof || hasOwnShowsMention)) {
     return "Venue + Organizer";
   }
   if (hasExplicitVenueOwnership && !signals.hasOwnRegistrationProof && !hasOwnShowsMention) return "Venue";
-  if (/hotel|hospitality|resort/.test(lt)) return "Hotel / venue";
-  if (/training|education|academy|course|bootcamp/.test(lt)) return "Training provider";
-  if (/stall|booth|stand\s+builder|exhibition\s+contractor/.test(lt)) return "Stall fabrication";
+  if (/hotel|hospitality|resort/.test(lt) && HOTEL_VENUE_EVIDENCE_RE.test(hay)) return "Hotel / venue";
+  if (/training|education|academy|course|bootcamp/.test(lt) && !UNRELATED_INDUSTRY_RE.test(titleMeta)) {
+    return "Training provider";
+  }
   if (signals.hasClientWorkSignals && !signals.hasOwnRegistrationProof) return "Event agency";
   if (/agency|pco|mice|dmc|pr\s+agency|marketing|wedding|social\s+planner|digital\s+agency/.test(lt)) {
     if (!signals.hasOwnRegistrationProof) return "Event agency";
@@ -280,8 +343,11 @@ export function capScoreByTypeAndNotes(
     return Math.min(finalScore, 55);
   }
 
-  // 10-19: stall fabrication, booth builder, venue-only, hotel, training, AV/registration supplier
+  // 10-25: software provider, stall fabrication, booth builder, AV/event-tech supplier, venue-only, hotel, training
   const isVenuePlusOrg = ctx.isVenuePlusOrganizer || /venue\s*\+\s*organi[sz]er/.test(lowerType);
+  if (/\bsoftware\s+provider\b/.test(lowerType)) {
+    return Math.min(finalScore, 25);
+  }
   if (
     !isVenuePlusOrg &&
     (ctx.isStallOrVenueOnly ||
@@ -290,6 +356,25 @@ export function capScoreByTypeAndNotes(
       ))
   ) {
     return Math.min(finalScore, 19);
+  }
+
+  // Notes contradiction / supplier / software signals ALWAYS cap at <= 25 (unless genuinely typed live Organizer without contradiction)
+  if (
+    /\b(not\s+(?:a\s+)?(?:b2b\s+|trade\s+show\s+|event\s+)?organi[sz]er|rather\s+than\s+(?:an?\s+)?organi[sz]er|supplier\s+rather\s+than|service\s+provider\s+for\s+clients|software\s+provider|platform\s+provider|av\s+rental|audio[\s-]+visual\s+equipment\s+rental|event\s+production\s+supplier)\b/i.test(
+      lowerNotes
+    )
+  ) {
+    return Math.min(finalScore, 25);
+  }
+
+  // Unrelated industries (real estate, pharma manufacturing, infrastructure, finance, beauty distribution) cap at 10
+  if (
+    /^other\s+company$/.test(lowerType) &&
+    /\b(real\s+estate|housing\s+developer|pharma(?:ceutical)?|infrastructure|financial\s+services|asset\s+management|insurance|nbfc|beauty\s+distribut|cosmetics?\s+distribut|cybersecurity|consulting)\b/i.test(
+      lowerNotes
+    )
+  ) {
+    return Math.min(finalScore, 10);
   }
 
   // 20-32: event agency, PCO, MICE, DMC, production, marketing, PR, digital, experiential, wedding
@@ -1099,8 +1184,12 @@ export function finalizeClassifiedRow(
     }
   }
 
-  // 2. Utility email drop & third-party .gov/.nic directory drop (count >= 3 & none match site/org)
-  let finalEmails = Array.from(new Set(scrape.emails.map((e) => e.toLowerCase())));
+  // 2. Hard-drop privacy/data-protection/DPO/legal/compliance/grievance & placeholder free emails, then utility & .gov/.nic directory drops
+  let finalEmails = Array.from(new Set(scrape.emails.map((e) => e.toLowerCase()))).filter((em) => {
+    if (HARD_DROP_EMAIL_RE.test(em)) return false;
+    if (PLACEHOLDER_FREE_EMAIL_RE.test(em) && FREE_EMAIL_DOMAINS.has(getRootDomain(em))) return false;
+    return true;
+  });
   let finalPhones = [...scrape.phones];
   const nonUtility = finalEmails.filter((em) => !LOW_PRIORITY_INBOX_RE.test(em));
   if (nonUtility.length > 0) {
@@ -1125,11 +1214,21 @@ export function finalizeClassifiedRow(
     finalPhones = [];
   }
 
-  // 3. Address sanitizer, city/country normalization, and state === country cleanup
-  let finalCity = normalizeCityName(draft.city || "");
+  // 3. Address sanitizer, short city validation, country normalization, and state === country cleanup
+  let finalCity = sanitizeCityName(draft.city || "");
   let finalState = (draft.state || "").trim();
   let finalCountry = normalizeCountryName(draft.country || "");
   let finalAddress = draft.address ? sanitizeAddress(draft.address) : "";
+  if (!finalAddress && draft.address && !/\b(registered\s+office|head\s+office|corporate\s+office|headquarters|\bhq\b)\b/i.test(draft.address)) {
+    // If address was rejected as mixed multi-country offices, clear unverified city too
+    const cSet = new Set<string>();
+    if (/\bindia\b/i.test(draft.address)) cSet.add("India");
+    if (/\b(?:uae|dubai|abu\s+dhabi)\b/i.test(draft.address)) cSet.add("UAE");
+    if (/\b(?:usa|united\s+states|new\s+york)\b/i.test(draft.address)) cSet.add("USA");
+    if (/\b(?:uk|united\s+kingdom|london)\b/i.test(draft.address)) cSet.add("UK");
+    if (/\b(?:singapore)\b/i.test(draft.address)) cSet.add("Singapore");
+    if (cSet.size >= 2) finalCity = "";
+  }
 
   // 4. Parent PLC/GmbH/AG/NV/SA HQ blanking guard (India event + foreign HQ, even with no +91/.in contacts)
   let parentHqBlanked = false;
@@ -1156,8 +1255,8 @@ export function finalizeClassifiedRow(
     finalState = "";
   }
 
-  // 5. Canonical type (B2C across all fields BEFORE Government/Association/Council!)
-  const canonicalType = mapToCanonicalType(
+  // 5. Canonical type (Supplier/Software/B2C/Government/Association/Council!)
+  let canonicalType = mapToCanonicalType(
     draft.rawType,
     draft.eventType,
     scrape,
@@ -1277,6 +1376,49 @@ export function finalizeClassifiedRow(
 
   if (options.mode === "llm" && !options.quoteVerified && !isVenuePlusOrganizer && finalScore > 80) {
     finalScore = 80;
+  }
+
+  // Type + Score consistency: NEVER leave "Organizer" at score 0..16!
+  if (/^Organizer/.test(canonicalType) && finalScore <= 16) {
+    canonicalType = isSparseJsShell
+      ? "Not checked"
+      : signals.isStallFabInTitle
+      ? "Stall fabrication"
+      : signals.hasClientWorkSignals
+      ? "Event agency"
+      : "Other company";
+  }
+
+  // Re-check notes contradiction & supplier/software/unrelated caps against final type and score
+  const precText = `${scrape.title} ${scrape.ogSiteName} ${scrape.metaDescription} ${draft.rawType} ${draft.notes || ""}`;
+  const hasTrueOwnShow = /(book\s+(?:a|your)\s+(?:stall|booth)|stall\s+booking|booth\s+booking|visitor\s+registration|delegate\s+registration|exhibitor\s+list|floor\s+plan)/i.test(
+    `${scrape.title} ${scrape.metaDescription} ${scrape.headingsText} ${scrape.bodyText}`
+  );
+  if (
+    /^Organizer/.test(canonicalType) &&
+    /\b(not\s+(?:a\s+)?(?:b2b\s+|trade\s+show\s+|event\s+)?organi[sz]er|rather\s+than\s+(?:an?\s+)?organi[sz]er|supplier\s+rather\s+than|service\s+provider\s+for\s+clients|software\s+provider|platform\s+provider)\b/i.test(
+      draft.notes || ""
+    )
+  ) {
+    canonicalType = /\b(software|platform|ticketing|registration\s+software)\b/i.test(draft.notes || "")
+      ? "Software provider"
+      : /\b(stall|booth|stand\s+builder|exhibition\s+contractor)\b/i.test(draft.notes || "")
+      ? "Stall fabrication"
+      : /\b(av|audio|production|supplier|agency|service\s+provider)\b/i.test(draft.notes || "")
+      ? "Event agency"
+      : "Other company";
+    finalScore = Math.min(finalScore, 25);
+  }
+  if (
+    !hasTrueOwnShow &&
+    (canonicalType === "Software provider" ||
+      canonicalType === "Stall fabrication" ||
+      (canonicalType === "Event agency" && SUPPLIER_AV_RE.test(precText)))
+  ) {
+    finalScore = Math.min(finalScore, 25);
+  }
+  if (canonicalType === "Other company" && !hasTrueOwnShow && UNRELATED_INDUSTRY_RE.test(precText)) {
+    finalScore = Math.min(finalScore, 10);
   }
 
   // 8. Consistent notes enrichment

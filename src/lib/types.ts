@@ -20,6 +20,7 @@ export const CANONICAL_TYPES = [
   "Government (also organizes)",
   "Event agency",
   "Stall fabrication",
+  "Software provider",
   "Venue",
   "Hotel / venue",
   "Training provider",
