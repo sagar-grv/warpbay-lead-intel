@@ -657,7 +657,7 @@ function cleanText(raw: string): string {
     .trim();
 }
 
-const MAX_HTML_BYTES = 300_000;
+const MAX_HTML_BYTES = 1_500_000;
 
 async function readStreamCapped(res: Response, maxBytes: number): Promise<string> {
   if (!res.body) {
@@ -1564,7 +1564,15 @@ export async function scrapeWebsite(
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      lastError = msg;
+      const causeCode =
+        err instanceof Error &&
+        err.cause &&
+        typeof err.cause === "object" &&
+        "code" in err.cause &&
+        typeof (err.cause as { code?: unknown }).code === "string"
+          ? String((err.cause as { code: string }).code)
+          : "";
+      lastError = causeCode && !msg.includes(causeCode) ? `${msg} (${causeCode})` : msg;
       if (/^Blocked (private|non-HTTP)/i.test(msg)) {
         return { ...baseResult, siteState: "blocked", error: msg };
       }

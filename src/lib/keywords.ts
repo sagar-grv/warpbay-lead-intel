@@ -312,9 +312,7 @@ export const PLACEHOLDER_PATTERNS = [
 
 export const CLIENT_WORK_PHRASES: RegExp[] = [
   /\bwe\s+(produce|create|manage|plan|execute|deliver)\s+events?\s+for\s+(brands|clients|companies|corporates)\b/i,
-  /\bour\s+clients\b/i,
   /\bevent\s+management\s+(company|services|agency)\b/i,
-  /\bturnkey\s+event\b/i,
   /\bexperiential\s+(marketing\s+)?agency\b/i,
   /\bfor\s+overseas\s+organi[sz]ers\b/i,
   /\bpco\b.*\b(services|planner|agency)\b/i,
@@ -326,7 +324,7 @@ export const CLIENT_WORK_PHRASES: RegExp[] = [
 ];
 
 export const VENUE_NAME_PATTERNS: RegExp[] = [
-  /\b(?:[A-Za-z0-9&'-]+\s+){1,4}(?:exhibition|convention|expo|trade)\s+(?:cent(?:er|re)|mart|complex|hall|grounds?)\b/i,
-  /\b(?:fair\s*grounds?|conference\s+cent(?:er|re)|expo\s+arena|exhibition\s+park)\b/i,
-  /\b(hall\s+\d+(?:\s*[,&]\s*\d+)*\s*(?:at|,|-)?)\b/i,
+  /\b(?:(?:[A-Z][A-Za-z&'-]*)\s+){1,4}(?:Exhibition|Convention|Expo|Trade)\s+(?:Cent(?:er|re)|Mart|Complex|Hall|Grounds?)\b/,
+  /\b(?:[A-Z][A-Za-z&'-]*\s+){1,3}(?:Fair\s*Grounds?|Conference\s+Cent(?:er|re)|Expo\s+Arena|Exhibition\s+Park)\b/,
+  /\bHall\s+\d+(?:\s*[,&]\s*\d+)*\b/,
 ];

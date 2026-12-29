@@ -13,7 +13,7 @@ import {
   runWithModelFallback,
 } from "./llm-fallback";
 import { wrapUntrustedData } from "./prompt-safety";
-import { cleanLegalEntityName, inferCountryFromPhone } from "./scraper";
+import { cleanLegalEntityName, extractLocationHints, inferCountryFromPhone } from "./scraper";
 import type { AnalyzedRow, LLMConfig, NegativeSignalHit, ScrapeResult } from "./types";
 import { getRootDomain } from "./url-utils";
 
@@ -251,7 +251,9 @@ export function detectSignals(scrape: ScrapeResult): {
   }
 
   const hasClientWorkSignals =
-    CLIENT_WORK_PHRASES.some((re) => re.test(`${titleZone} ${metaZone} ${bodyZone}`)) ||
+    CLIENT_WORK_PHRASES.some((re) => re.test(`${titleZone} ${metaZone}`)) ||
+    (!/\b(expo|trade\s+show|trade\s+fair|summit|conference)\b/i.test(`${titleZone} ${metaZone}`) &&
+      CLIENT_WORK_PHRASES.some((re) => re.test(bodyZone))) ||
     /\b(wedding\s+planner|destination\s+wedding|catering|artist\s+booking|dj\s+night)\b/i.test(
       `${titleZone} ${metaZone}`
     );
@@ -603,6 +605,8 @@ function classifyHeuristic(
       ...baseLocation,
       notes: scrape.httpStatus
         ? `HTTP ${scrape.httpStatus}; dead or unreachable`
+        : /CERT_|TLS|SSL/i.test(scrape.error || "")
+        ? `TLS certificate expired or invalid (${scrape.error}); verify manually`
         : `DNS dead or unreachable (${scrape.error || "connection failed"})`,
       status: "dead",
       siteState: scrape.siteState,
@@ -670,7 +674,7 @@ function classifyHeuristic(
 
   if (signals.isStallFabInTitle && !hasRecurringOwnB2BEvent) {
     type = "Stall fabrication";
-  } else if (signals.hasClientWorkSignals && !hasRecurringOwnB2BEvent) {
+  } else if (signals.hasClientWorkSignals && !signals.hasOwnRegistrationProof && !hasRecurringOwnB2BEvent) {
     type = "Event agency";
   } else if (isVenuePlusOrganizer) {
     type = "Venue + Organizer";
@@ -979,9 +983,25 @@ export function verifyClaimsAgainstScrape(
   };
 
   const city = pickVerified(parsed.city, scrape.hqCity || scrape.city, "city", true);
-  const state = pickVerified(parsed.state, scrape.hqState || scrape.state, "state", false);
-  const country = pickVerified(parsed.country, scrape.hqCountry || scrape.country, "country", false);
+  let state = pickVerified(parsed.state, scrape.hqState || scrape.state, "state", false);
+  let country = pickVerified(parsed.country, scrape.hqCountry || scrape.country, "country", false);
   const address = pickVerified(parsed.address, scrape.hqAddress || scrape.address, "address", false);
+
+  // Cross-field HQ consistency check: prevent regional branch state/country leaking onto HQ city
+  if (city) {
+    const cityLoc = extractLocationHints(city);
+    if (cityLoc.city && cityLoc.country) {
+      if (country && country.toLowerCase() !== cityLoc.country.toLowerCase()) {
+        country = cityLoc.country;
+      }
+      if (cityLoc.state && state && state.toLowerCase() !== cityLoc.state.toLowerCase()) {
+        const stateLoc = extractLocationHints(state);
+        if (!stateLoc.country || stateLoc.country.toLowerCase() !== cityLoc.country.toLowerCase()) {
+          state = cityLoc.state;
+        }
+      }
+    }
+  }
 
   return { organizerName, organizerVerified, city, state, country, address, unverifiedClaims };
 }
