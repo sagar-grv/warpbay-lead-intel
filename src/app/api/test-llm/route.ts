@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { redactSecrets } from "@/lib/logger";
 import { checkSlidingWindowRateLimit, getClientIp, isValidOrigin } from "@/lib/security";
 
 export const runtime = "nodejs";
@@ -34,11 +35,14 @@ export async function POST(req: NextRequest) {
     if (provider === "gemini") {
       const m = model?.trim() || "gemini-flash-lite-latest";
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey.trim())}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`,
         {
           method: "POST",
           signal: AbortSignal.timeout(12000),
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey.trim(),
+          },
           body: JSON.stringify({
             contents: [{ parts: [{ text: 'Respond with JSON: {"ok": true}' }] }],
             generationConfig: { responseMimeType: "application/json", maxOutputTokens: 30 },
@@ -48,7 +52,7 @@ export async function POST(req: NextRequest) {
       if (!res.ok) {
         const t = await res.text().catch(() => "");
         return NextResponse.json(
-          { ok: false, error: `Gemini HTTP ${res.status}: ${t.slice(0, 140)}` },
+          { ok: false, error: `Gemini HTTP ${res.status}: ${redactSecrets(t).slice(0, 140)}` },
           { status: 400 }
         );
       }
@@ -86,7 +90,7 @@ export async function POST(req: NextRequest) {
     if (!res.ok) {
       const t = await res.text().catch(() => "");
       return NextResponse.json(
-        { ok: false, error: `${provider} HTTP ${res.status}: ${t.slice(0, 140)}` },
+        { ok: false, error: `${provider} HTTP ${res.status}: ${redactSecrets(t).slice(0, 140)}` },
         { status: 400 }
       );
     }

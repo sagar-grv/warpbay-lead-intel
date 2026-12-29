@@ -38,12 +38,28 @@ export function DataChatDrawer({ open, onClose, rows, llmConfig }: DataChatDrawe
     setInput("");
     setLoading(true);
     try {
+      const compactRows = rows.slice(0, 220).map((r) => ({
+        website: r.website,
+        companyOrEventName: r.companyOrEventName.slice(0, 180),
+        type: r.type.slice(0, 80),
+        eventType: (r.eventType || "").slice(0, 80),
+        score: r.score,
+        organizerName: (r.organizerName || "").slice(0, 120),
+        emails: (r.emails || []).slice(0, 5),
+        phones: (r.phones || []).slice(0, 4),
+        city: (r.city || "").slice(0, 80),
+        state: (r.state || "").slice(0, 80),
+        country: (r.country || "").slice(0, 80),
+        emailDomainMismatch: Boolean(r.emailDomainMismatch),
+        leadStatus: (r.leadStatus || "").slice(0, 30),
+        notes: (r.notes || "").slice(0, 240),
+      }));
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           question: trimmed,
-          rows,
+          rows: compactRows,
           llmConfig: {
             geminiApiKey: llmConfig.geminiApiKey,
             groqApiKey: llmConfig.groqApiKey,
