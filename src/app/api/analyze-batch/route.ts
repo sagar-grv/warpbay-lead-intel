@@ -19,25 +19,30 @@ import { normalizeUrl } from "@/lib/url-utils";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const RequestSchema = z.object({
-  urls: z.array(z.string()).min(1).max(20),
-  concurrency: z.number().min(1).max(16).optional().default(4),
-  timeoutMs: z.number().min(3000).max(25000).optional().default(6000),
-  depth: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional().default(2),
-  llmConfig: z
-    .object({
-      provider: z.enum(["auto", "gemini", "groq", "nvidia", "openrouter", "heuristic"]).default("auto"),
-      geminiApiKey: z.string().optional(),
-      groqApiKey: z.string().optional(),
-      nvidiaApiKey: z.string().optional(),
-      openrouterApiKey: z.string().optional(),
-      geminiModel: z.string().optional(),
-      groqModel: z.string().optional(),
-      nvidiaModel: z.string().optional(),
-      openrouterModel: z.string().optional(),
-    })
-    .optional(),
-});
+const RequestSchema = z
+  .object({
+    urls: z.array(z.string()).min(1).max(8),
+    concurrency: z.number().min(1).max(6).optional().default(4),
+    timeoutMs: z.number().min(3000).max(8000).optional().default(6000),
+    depth: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional().default(2),
+    llmConfig: z
+      .object({
+        provider: z.enum(["auto", "gemini", "groq", "nvidia", "openrouter", "heuristic"]).default("auto"),
+        geminiApiKey: z.string().optional(),
+        groqApiKey: z.string().optional(),
+        nvidiaApiKey: z.string().optional(),
+        openrouterApiKey: z.string().optional(),
+        geminiModel: z.string().optional(),
+        groqModel: z.string().optional(),
+        nvidiaModel: z.string().optional(),
+        openrouterModel: z.string().optional(),
+      })
+      .optional(),
+  })
+  .refine((d) => d.depth !== 3 || d.urls.length <= 3, {
+    message: "Level 3 ('Linked sites') allows at most 3 URLs per request to prevent serverless timeouts.",
+    path: ["urls"],
+  });
 
 export async function POST(req: NextRequest) {
   try {

@@ -286,9 +286,12 @@ export function OrganizerDashboard() {
     setProgress({ done: startIndex, total: batch.urls.length });
     setSpeedStats({ rate: 0, etaSec: 0 });
 
+    const effectiveDepth = batch.depth ?? depth;
+    const effectiveChunkSize =
+      effectiveDepth === 3 ? Math.min(chunkSize, 3) : Math.min(chunkSize, 8);
     const chunks: string[][] = [];
-    for (let i = 0; i < remainingUrls.length; i += chunkSize) {
-      chunks.push(remainingUrls.slice(i, i + chunkSize));
+    for (let i = 0; i < remainingUrls.length; i += effectiveChunkSize) {
+      chunks.push(remainingUrls.slice(i, i + effectiveChunkSize));
     }
 
     let accumulated = [...batch.results];
@@ -508,9 +511,13 @@ export function OrganizerDashboard() {
     setPushingSheets(true);
     setSheetsStatus("");
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (llmConfig.sheetsWebhookSecret?.trim()) {
+        headers["X-WarpBay-Secret"] = llmConfig.sheetsWebhookSecret.trim();
+      }
       const res = await fetch("/api/sheets-push", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           webhookUrl: llmConfig.sheetsWebhookUrl.trim(),
           sheetName: activeBatch.name.slice(0, 60),

@@ -534,6 +534,13 @@ export function SettingsModal({
               placeholder="https://script.google.com/macros/s/.../exec"
               className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-1.5 font-mono text-xs text-ink outline-none focus:border-accent"
             />
+            <input
+              type="password"
+              value={draft.sheetsWebhookSecret || ""}
+              onChange={(e) => setDraft({ ...draft, sheetsWebhookSecret: e.target.value })}
+              placeholder="Optional shared secret (matches WARPBAY_SECRET Script Property)"
+              className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-1.5 font-mono text-xs text-ink outline-none focus:border-accent"
+            />
             <p className="text-[11px] text-ink-dim">
               Paste <code className="font-mono text-ink-muted">scripts/google_sheets_webhook.gs</code> into
               Google Sheet → Extensions → Apps Script → Deploy as Web App.

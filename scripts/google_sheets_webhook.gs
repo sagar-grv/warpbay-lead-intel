@@ -4,25 +4,57 @@
  * Setup (takes 60 seconds):
  * 1. Open your Google Sheet -> Extensions -> Apps Script
  * 2. Paste this entire script and click Save
- * 3. Click Deploy -> New deployment -> Web app
+ * 3. (Recommended) Project Settings -> Script Properties -> add:
+ *      Name:  WARPBAY_SECRET
+ *      Value: <your random shared secret>
+ *    (Paste the same secret in WarpBay -> Admin console -> Google Sheets Secret.)
+ *    Note: Google Apps Script doPost(e) does not expose custom HTTP headers, so
+ *    /api/sheets-push accepts X-WarpBay-Secret and forwards it in the JSON body.
+ * 4. Click Deploy -> New deployment -> Web app
  *    - Execute as: Me
  *    - Who has access: Anyone
- * 4. Copy the Web App URL and paste it in Warpbay -> Settings -> Google Sheets Webhook URL
+ * 5. Copy the Web App URL and paste it in WarpBay -> Admin console -> Google Sheets Push URL
  */
+
+function constantTimeEqual(a, b) {
+  a = String(a || "");
+  b = String(b || "");
+  if (a.length !== b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
 
 function doPost(e) {
   try {
-    var payload = JSON.parse(e.postData.contents);
+    var payload = JSON.parse((e && e.postData && e.postData.contents) || "{}");
+    var expectedSecret = PropertiesService.getScriptProperties().getProperty("WARPBAY_SECRET");
+
+    // Backward-compatible: enforced whenever WARPBAY_SECRET is configured in Script Properties.
+    if (expectedSecret && expectedSecret.trim()) {
+      if (!constantTimeEqual(payload.secret || "", expectedSecret.trim())) {
+        return ContentService
+          .createTextOutput(JSON.stringify({ ok: false, error: "Unauthorized webhook secret" }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+    }
+
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var sheetName = payload.sheetName || "Warpbay Ranked";
+    var sheetName = String(payload.sheetName || "Warpbay Ranked").slice(0, 80);
     var sheet = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
     var values = payload.values || [];
 
-    sheet.clearContents();
-    if (values.length > 0) {
-      sheet.getRange(1, 1, values.length, values[0].length).setValues(values);
-      sheet.setFrozenRows(1);
+    if (!Array.isArray(values) || values.length === 0) {
+      return ContentService
+        .createTextOutput(JSON.stringify({ ok: false, error: "No rows supplied" }))
+        .setMimeType(ContentService.MimeType.JSON);
     }
+
+    sheet.clearContents();
+    sheet.getRange(1, 1, values.length, values[0].length).setValues(values);
+    sheet.setFrozenRows(1);
 
     return ContentService
       .createTextOutput(JSON.stringify({ ok: true, rows: Math.max(0, values.length - 1) }))

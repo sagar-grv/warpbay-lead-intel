@@ -22,6 +22,7 @@ export interface LLMConfig {
   nvidiaModel?: string;
   openrouterModel?: string;
   sheetsWebhookUrl?: string;
+  sheetsWebhookSecret?: string;
 }
 
 export interface NegativeSignalHit {
