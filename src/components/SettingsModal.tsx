@@ -216,7 +216,7 @@ export function SettingsModal({
           <div className="space-y-2 rounded-lg border border-violet-500/25 bg-violet-500/5 p-3.5">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
-                {authState?.reviewerUnlocked ? (
+                {authState?.reviewerUnlocked || !authState?.authConfigured ? (
                   <Unlock className="h-3.5 w-3.5 text-emerald-400" />
                 ) : (
                   <Lock className="h-3.5 w-3.5 text-violet-300" />
@@ -225,7 +225,7 @@ export function SettingsModal({
               </span>
               <span
                 className={`rounded px-2 py-0.5 text-[10px] font-medium ${
-                  authState?.reviewerUnlocked
+                  authState?.reviewerUnlocked || !authState?.authConfigured
                     ? "bg-emerald-500/15 text-emerald-400"
                     : "bg-surface-elevated text-ink-dim"
                 }`}
@@ -238,7 +238,12 @@ export function SettingsModal({
               </span>
             </div>
 
-            {authState?.reviewerUnlocked ? (
+            {!authState?.authConfigured ? (
+              <p className="text-[11px] leading-relaxed text-ink-muted">
+                No passcode is currently set — server AI is open to all visitors within daily/monthly
+                quota and burst rate limits.
+              </p>
+            ) : authState?.reviewerUnlocked ? (
               <button
                 type="button"
                 disabled={authBusy}
