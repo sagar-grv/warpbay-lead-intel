@@ -1,10 +1,9 @@
 /**
- * Lightweight zero-dependency IndexedDB storage for Warpbay batches.
- * Replaces localStorage (~5 MB cap) so users can persist 10,000+ analyzed rows
- * and reuse a cross-batch domain cache for $0 locally in the browser.
+ * Zero-dependency IndexedDB storage for WarpBay batches.
+ * Reuses a single DB handle across writes so large batches persist smoothly.
  */
 
-import { AnalyzedRow, BatchJob } from "./types";
+import type { AnalyzedRow, BatchJob } from "./types";
 import { getDeduplicationKey } from "./url-utils";
 
 const DB_NAME = "warpbay_organizer_intel_db";
@@ -12,9 +11,13 @@ const DB_VERSION = 1;
 const STORE_BATCHES = "batches";
 const FALLBACK_KEY = "warpbay_batches_v1";
 
+let dbPromise: Promise<IDBDatabase> | null = null;
+
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
     if (typeof window === "undefined" || !("indexedDB" in window)) {
+      dbPromise = null;
       reject(new Error("IndexedDB unavailable"));
       return;
     }
@@ -25,9 +28,23 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_BATCHES, { keyPath: "id" });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error("IndexedDB open failed"));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error || new Error("IndexedDB open failed"));
+    };
   });
+  return dbPromise;
 }
 
 export async function loadAllBatches(): Promise<BatchJob[]> {
@@ -35,12 +52,10 @@ export async function loadAllBatches(): Promise<BatchJob[]> {
     const db = await openDb();
     const rows = await new Promise<BatchJob[]>((resolve, reject) => {
       const tx = db.transaction(STORE_BATCHES, "readonly");
-      const store = tx.objectStore(STORE_BATCHES);
-      const req = store.getAll();
+      const req = tx.objectStore(STORE_BATCHES).getAll();
       req.onsuccess = () => resolve((req.result as BatchJob[]) || []);
       req.onerror = () => reject(req.error);
     });
-    db.close();
     if (rows.length > 0) {
       return rows.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
     }
@@ -64,7 +79,7 @@ export async function loadAllBatches(): Promise<BatchJob[]> {
   return [];
 }
 
-export async function saveBatch(batch: BatchJob): Promise<void> {
+export async function saveBatch(batch: BatchJob): Promise<boolean> {
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -73,13 +88,13 @@ export async function saveBatch(batch: BatchJob): Promise<void> {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    db.close();
+    return true;
   } catch {
-    // ignore quota/sandbox errors
+    return false;
   }
 }
 
-export async function saveAllBatches(batches: BatchJob[]): Promise<void> {
+export async function saveAllBatches(batches: BatchJob[]): Promise<boolean> {
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -89,17 +104,18 @@ export async function saveAllBatches(batches: BatchJob[]): Promise<void> {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    db.close();
+    return true;
   } catch {
     try {
       localStorage.setItem(FALLBACK_KEY, JSON.stringify(batches.slice(0, 10)));
+      return true;
     } catch {
-      // ignore
+      return false;
     }
   }
 }
 
-export async function deleteBatchById(id: string): Promise<void> {
+export async function deleteBatchById(id: string): Promise<boolean> {
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -108,9 +124,9 @@ export async function deleteBatchById(id: string): Promise<void> {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    db.close();
+    return true;
   } catch {
-    // ignore
+    return false;
   }
 }
 
@@ -123,7 +139,6 @@ export async function clearAllBatches(): Promise<void> {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    db.close();
   } catch {
     // ignore
   }
@@ -140,7 +155,6 @@ export async function clearAllBatches(): Promise<void> {
  */
 export function buildDomainCache(batches: BatchJob[]): Map<string, AnalyzedRow> {
   const cache = new Map<string, AnalyzedRow>();
-  // Walk oldest -> newest so newer runs overwrite older entries
   const ordered = [...batches].sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
   for (const batch of ordered) {
     for (const row of batch.results) {

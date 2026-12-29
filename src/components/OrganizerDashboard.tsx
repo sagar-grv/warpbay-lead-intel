@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Building2,
@@ -96,6 +96,8 @@ function typePillClass(type: string, score: number): string {
   return "border-border bg-surface-elevated text-ink-muted";
 }
 
+const PAGE_SIZE = 100;
+
 export function OrganizerDashboard() {
   const [nav, setNav] = useState<ActiveNav>("jobs");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
@@ -137,6 +139,8 @@ export function OrganizerDashboard() {
   const [speedStats, setSpeedStats] = useState({ rate: 0, etaSec: 0 });
 
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
+  const [tablePage, setTablePage] = useState(0);
   const [filterTier, setFilterTier] = useState<FilterTier>("all");
   const [viewMode, setViewMode] = useState<"table" | "grouped">("table");
   const [includeRank, setIncludeRank] = useState(true);
@@ -215,7 +219,11 @@ export function OrganizerDashboard() {
   useEffect(() => {
     if (activeBatch && activeBatch !== latestBatchRef.current) {
       latestBatchRef.current = activeBatch;
-      void saveBatch(activeBatch);
+      void saveBatch(activeBatch).then((ok) => {
+        if (!ok) {
+          setApiNotice("Could not save batch to IndexedDB (browser storage full or restricted).");
+        }
+      });
     }
   }, [activeBatch]);
 
@@ -236,7 +244,7 @@ export function OrganizerDashboard() {
   }, [rankedResults]);
 
   const filteredRows = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return rankedResults
       .map((row, idx) => ({ row, rank: idx + 1 }))
       .filter(({ row }) => {
@@ -259,7 +267,18 @@ export function OrganizerDashboard() {
           row.notes.toLowerCase().includes(q)
         );
       });
-  }, [rankedResults, search, filterTier]);
+  }, [rankedResults, deferredSearch, filterTier]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
+  const safePage = Math.min(tablePage, totalPages - 1);
+  const pagedRows = useMemo(
+    () => filteredRows.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE),
+    [filteredRows, safePage]
+  );
+
+  useEffect(() => {
+    setTablePage(0);
+  }, [deferredSearch, filterTier, activeBatchId]);
 
   const activeProviderLabel = useMemo(() => {
     if (llmConfig.provider === "heuristic") return "Heuristic · $0";
@@ -1176,7 +1195,7 @@ export function OrganizerDashboard() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border-subtle">
-                        {filteredRows.map(({ row, rank }) => {
+                        {pagedRows.map(({ row, rank }) => {
                           const isSelected = selectedRowIds.has(row.id);
                           return (
                           <tr
@@ -1382,6 +1401,36 @@ export function OrganizerDashboard() {
                         })}
                       </tbody>
                     </table>
+                    {totalPages > 1 && (
+                      <div className="flex items-center justify-between border-t border-border-subtle bg-surface px-4 py-2.5 text-[11px] text-ink-dim">
+                        <span className="font-mono tabular-nums">
+                          Showing {safePage * PAGE_SIZE + 1}–
+                          {Math.min((safePage + 1) * PAGE_SIZE, filteredRows.length)} of{" "}
+                          {filteredRows.length.toLocaleString()}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={safePage === 0}
+                            onClick={() => setTablePage((p) => Math.max(0, p - 1))}
+                            className="rounded-md border border-border bg-surface-elevated px-2.5 py-1 text-ink disabled:opacity-40"
+                          >
+                            Prev
+                          </button>
+                          <span className="font-mono tabular-nums">
+                            {safePage + 1} / {totalPages}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={safePage >= totalPages - 1}
+                            onClick={() => setTablePage((p) => Math.min(totalPages - 1, p + 1))}
+                            className="rounded-md border border-border bg-surface-elevated px-2.5 py-1 text-ink disabled:opacity-40"
+                          >
+                            Next
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </section>
