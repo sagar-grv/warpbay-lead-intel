@@ -4,6 +4,7 @@ import {
   capScoreByTypeAndNotes,
   classifyWebsite,
   detectSignals,
+  finalizeClassifiedRow,
   mapToCanonicalType,
 } from "@/lib/classifier";
 import {
@@ -419,5 +420,135 @@ describe("unseen-batch generic patterns", () => {
     const row = await classifyWebsite(epc, { provider: "heuristic" });
     assert.equal(row.type, "Association (also organizes)");
     assert.ok(row.score >= 70 && row.score <= 84, `Expected 70-84 for Export Promotion Council, got ${row.score}`);
+  });
+
+  it("17. blanks foreign parent PLC HQ for India event even with foreign-only phone and .com domain", () => {
+    const html = `<html><head><title>Global Food Expo India 2027</title></head><body>
+      <p>Leading B2B trade show held in Mumbai, India. Book your stall and register as exhibitor.</p>
+      <footer><p>Organised by ParentCorp PLC | Headquarters: 10 King Street, London, UK | +31 20 555 0199</p></footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://globalfoodindia.com", "https://globalfoodindia.com", 200, html);
+    const sig = detectSignals(scrape);
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Global Food Expo India 2027",
+        rawType: "Organizer",
+        eventType: "trade show",
+        score: 88,
+        organizerName: "ParentCorp PLC",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "London",
+        state: "",
+        country: "UK",
+        address: "",
+        notes: "Event held in Mumbai, India.",
+      },
+      scrape,
+      sig,
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.city, "");
+    assert.equal(out.state, "");
+    assert.equal(out.country, "");
+    assert.match(out.notes, /Parent company, HQ not verified/i);
+  });
+
+  it("18. strips trailing honorifics (Dr, Mr, Mrs, Ms, Shri, Smt, Hon) and dangling initials", () => {
+    assert.equal(cleanLegalEntityName("Government of ExampleState Dr"), "Government of ExampleState");
+    assert.equal(cleanLegalEntityName("Ministry of Trade Shri"), "Ministry of Trade");
+    assert.equal(cleanLegalEntityName("Department of Science Hon. K."), "Department of Science");
+    assert.equal(cleanLegalEntityName("Alpha Events Pvt. Ltd. Mr."), "Alpha Events Pvt. Ltd.");
+    assert.equal(cleanLegalEntityName("Apex Foundation Smt."), "Apex Foundation");
+
+    const govHtml = `<html><head><title>State Tech Summit 2027</title></head><body>
+      <p>Presented by Government of ExampleState Dr. Rahul Verma. Delegate registration open.</p>
+      <footer><p>Managed by Sample Sci-Tech Communications | info@statetech.example</p></footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://statetech.example", "https://statetech.example", 200, govHtml);
+    const sig = detectSignals(scrape);
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "State Tech Summit 2027",
+        rawType: "Organizer",
+        eventType: "summit",
+        score: 84,
+        organizerName: "Sample Sci-Tech Communications",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "Bengaluru",
+        state: "Karnataka",
+        country: "India",
+        address: "",
+        notes: "",
+      },
+      scrape,
+      sig,
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.type, "Government (also organizes)");
+    assert.equal(out.organizerName, "Government of ExampleState");
+    assert.doesNotMatch(out.organizerName, /\bDr\.?$/i);
+  });
+
+  it("19. maps abbreviated council organizer with expansion in page text to Association capped at 84", () => {
+    const html = `<html><head><title>Mobility Expo 2027</title></head><body>
+      <p>Organised by Widget Export Promotion Council (WEPC) together with industry partners. Book your stall.</p>
+      <footer><p>WEPC India | info@mobility-sample.example | +91 11 4000 5000</p></footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://mobility-sample.example", "https://mobility-sample.example", 200, html);
+    const sig = detectSignals(scrape);
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Mobility Expo 2027",
+        rawType: "Organizer",
+        eventType: "trade show",
+        score: 92,
+        organizerName: "WEPC India",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "New Delhi",
+        state: "Delhi",
+        country: "India",
+        address: "10 Tolstoy Marg, New Delhi 110001",
+        notes: "",
+      },
+      scrape,
+      sig,
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.type, "Association (also organizes)");
+    assert.ok(out.score <= 84, `Expected <=84, got ${out.score}`);
+  });
+
+  it("20. maps government initiative in notes to Government (also organizes) capped at 84", () => {
+    const html = `<html><head><title>Global Investment Summit 2027</title></head><body>
+      <p>Biennial B2B summit and exhibition. Delegate registration and sponsorship open.</p>
+      <footer><p>+91 79 2324 0000</p></footer>
+    </body></html>`;
+    const scrape = parseScrapeFromHtml("https://summit-sample.example", "https://summit-sample.example", 200, html);
+    const sig = detectSignals(scrape);
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Global Investment Summit 2027",
+        rawType: "Organizer",
+        eventType: "summit",
+        score: 90,
+        organizerName: "Global Investment Summit",
+        organizerVerified: false,
+        isBrandFallback: true,
+        city: "",
+        state: "",
+        country: "India",
+        address: "",
+        notes: "Organizer identified as a state government initiative.",
+      },
+      scrape,
+      sig,
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.type, "Government (also organizes)");
+    assert.ok(out.score <= 84, `Expected <=84, got ${out.score}`);
+    assert.match(out.notes, /Government organizer/i);
   });
 });

@@ -138,17 +138,32 @@ export function mapToCanonicalType(
     ) ||
     (!/\b(?:not\s+(?:open\s+)?to|no)\s+(?:the\s+)?general\s+public\b/i.test(b2cCorpus) &&
       /\bgeneral\s+public\b/i.test(`${titleMeta} ${scrape.headingsText} ${rawEventType} ${extraNotes}`));
-  // Rule 1 & 4: Run Government & Council/Federation/Chamber/Nodal Agency detection with final resolved organizer name
+  // Rule 1 & 4: Run Government, government initiative & Council/Federation/Chamber/Nodal Agency detection
+  const govCheckCorpus = `${scrape.title} ${orgCheckText} ${scrape.metaDescription} ${scrape.footerText} ${extraNotes} ${scrape.bodyText.slice(0, 3500)}`;
   const isGovernment =
     /\.(gov|nic)\.[a-z]{2}$/i.test(getRootDomain(scrape.finalDomain || scrape.domain)) ||
-    /\b(department\s+of|ministry\s+of|government\s+of|govt\.?\s+of|nodal\s+agency|state\s+government|directorate\s+of)\b/i.test(
-      `${scrape.title} ${orgCheckText} ${scrape.footerText} ${scrape.bodyText.slice(0, 2000)}`
+    /\b(department\s+of|ministry\s+of|government\s+of|govt\.?\s+of|nodal\s+agency|state\s+government|directorate\s+of|government\s+initiative|state\s+government\s+initiative|ministry\s+initiative)\b/i.test(
+      govCheckCorpus
     );
+  const orgAcronyms = (resolvedOrganizerName || scrape.organizerCandidate || "")
+    .split(/[^A-Za-z]+/)
+    .filter((t) => /^[A-Z]{3,6}$/.test(t) && !/^(INDIA|GROUP|GLOBAL|EXPO|FAIR|SHOW|EVENT|LTD|PVT|LLP|INC|PLC|GMBH)$/.test(t));
+  const expansionCorpus = `${hay} ${extraNotes} ${scrape.footerText}`;
+  const hasExpandedCouncilOrBody =
+    /\b(export\s+promotion\s+council|nodal\s+agency|federation\s+of|chamber\s+of\s+commerce|council\s+of\s+india|council\s+for)\b/i.test(
+      expansionCorpus
+    ) ||
+    orgAcronyms.some((acr) => {
+      const re = new RegExp(
+        `\\b(?:export\\s+promotion\\s+council|council|federation|chamber|association|confederation)[^.\\n]{0,50}\\(\\s*${acr}\\s*\\)|\\b${acr}\\b[^.\\n]{0,60}\\b(?:export\\s+promotion\\s+council|council|federation|chamber|nodal\\s+agency)\\b`,
+        "i"
+      );
+      return re.test(expansionCorpus);
+    });
   const isAssociation =
     /\b(association|confederation|federation|chamber\s+of\s+commerce|chamber|export\s+promotion\s+council|council\s+of\s+india|council|nodal\s+agency)\b/i.test(
-      `${scrape.title} ${orgCheckText} ${scrape.metaDescription} ${scrape.footerText.slice(0, 1200)}`
-    ) ||
-    /\b(export\s+promotion\s+council|nodal\s+agency)\b/i.test(hay);
+      `${scrape.title} ${orgCheckText} ${scrape.metaDescription} ${scrape.footerText.slice(0, 1200)} ${extraNotes}`
+    ) || hasExpandedCouncilOrBody;
   // Rule 5: Venue + Organizer requires explicit venue ownership/operator signals (NOT "own shows" or generic convention centre mentions!)
   const hasExplicitVenueOwnership =
     /\b(venue\s+operator|hall\s+rental|book\s+(?:a|our)\s+hall|host\s+your\s+event\s+at\s+our\s+venue|our\s+halls|exhibition\s+centre\s+owner)\b/i.test(
@@ -1116,19 +1131,16 @@ export function finalizeClassifiedRow(
   let finalCountry = normalizeCountryName(draft.country || "");
   let finalAddress = draft.address ? sanitizeAddress(draft.address) : "";
 
-  // 4. Parent PLC/GmbH/AG/NV/SA HQ blanking guard (India event + India contacts + foreign HQ)
+  // 4. Parent PLC/GmbH/AG/NV/SA HQ blanking guard (India event + foreign HQ, even with no +91/.in contacts)
   let parentHqBlanked = false;
   const isParentEntity = /\b(plc|gmbh|ag|nv|sa)\b/i.test(finalOrgName);
-  const hasIndiaContacts =
-    finalEmails.some((e) => /\.in$/i.test(e)) ||
-    finalPhones.some((p) => p.replace(/\s+/g, "").startsWith("+91")) ||
-    /\.in$/i.test(siteRoot);
   const eventIsIndia =
     (scrape.eventCountry || "").toLowerCase() === "india" ||
-    /\bindia\b/i.test(`${scrape.title} ${scrape.metaDescription} ${scrape.bodyText.slice(0, 1200)}`);
+    /\.in$/i.test(siteRoot) ||
+    /india/i.test(siteRoot) ||
+    /\bindia\b/i.test(`${scrape.title} ${scrape.metaDescription} ${scrape.bodyText.slice(0, 1200)} ${draft.notes}`);
   if (
     isParentEntity &&
-    hasIndiaContacts &&
     eventIsIndia &&
     finalCountry &&
     finalCountry.toLowerCase() !== "india"
@@ -1162,10 +1174,13 @@ export function finalizeClassifiedRow(
   ) {
     secretariatMoved = finalOrgName;
     const govMatch = `${scrape.title} ${scrape.footerText} ${scrape.bodyText}`.match(
-      /\b((?:Department|Ministry|Government|Govt\.?)\s+of\s+[A-Z][A-Za-z\s&]{2,55}?)(?=\s*(?:\||,|\.|©|\n|$))/
+      /\b((?:Department|Ministry|Government|Govt\.?)\s+of\s+[A-Z][A-Za-z\s&]{2,55}?)(?=\s*(?:\||,|\.|©|\n|\b(?:Dr|Mr|Mrs|Ms|Shri|Smt|Hon|Prof)\b|$))/
     );
-    finalOrgName = govMatch ? govMatch[1].trim() : "";
+    finalOrgName = govMatch ? cleanLegalEntityName(govMatch[1]) : "";
     finalOrgVerified = Boolean(finalOrgName);
+  }
+  if (finalOrgName && !isBrandFallback) {
+    finalOrgName = cleanLegalEntityName(finalOrgName) || finalOrgName;
   }
 
   // 7. Score evidence gating (unified across BOTH LLM and heuristic modes!)

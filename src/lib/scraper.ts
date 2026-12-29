@@ -790,6 +790,16 @@ export function cleanLegalEntityName(raw: string): string {
     "$1"
   );
 
+  // Strip trailing honorifics / title fragments and dangling single-letter initials
+  for (let i = 0; i < 2; i++) {
+    const next = cleaned
+      .replace(/[\s,–—-]+(?:Dr|Mr|Mrs|Ms|Shri|Smt|Hon|Prof)\.?$/i, "")
+      .replace(/(?<!\b(?:Block|Phase|Sector|Zone|Division|Unit|Class|Grade|Group|Team|Studio))\s+[A-Z]\.?$/, "")
+      .trim();
+    if (next === cleaned) break;
+    cleaned = next;
+  }
+
   cleaned = cleaned
     .replace(/^[\s.,|•–—:-]+/g, "")
     .replace(/[\s,|•–—:-]+$/g, "")
