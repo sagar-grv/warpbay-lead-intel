@@ -125,7 +125,7 @@ const LOCATION_HINTS: Array<{ pattern: RegExp; city?: string; state?: string; co
   { pattern: /\b(navi\s+mumbai|vashi|cbd\s+belapur)\b/i, city: "Navi Mumbai", state: "Maharashtra", country: "India" },
   { pattern: /\b(santacruz|andheri|bkc|prabhadevi|nariman\s+point|chembur|malad|bandra|lower\s+parel|mumbai)\b/i, city: "Mumbai", state: "Maharashtra", country: "India" },
   { pattern: /\b(bengaluru|bangalore|koramangala|indiranagar|tumkur\s+road)\b/i, city: "Bengaluru", state: "Karnataka", country: "India" },
-  { pattern: /\b(hyderabad|izzat\s+nagar|hitex|madhapur|banjara\s+hills|abids)\b/i, city: "Hyderabad", state: "Telangana", country: "India" },
+  { pattern: /\b(hyderabad|izzat\s+nagar|madhapur|banjara\s+hills|abids)\b/i, city: "Hyderabad", state: "Telangana", country: "India" },
   { pattern: /\b(chennai|madras)\b/i, city: "Chennai", state: "Tamil Nadu", country: "India" },
   { pattern: /\b(coimbatore)\b/i, city: "Coimbatore", state: "Tamil Nadu", country: "India" },
   { pattern: /\b(kolkata|calcutta)\b/i, city: "Kolkata", state: "West Bengal", country: "India" },
@@ -1299,10 +1299,20 @@ export function parseScrapeFromHtml(
   const bestHq = hqCandidates[0];
   const venueCandidate = addressCandidates.find((c) => c.isVenue);
 
-  // Determine venueName & eventCity SEPARATELY from HQ
+  // Determine venueName & eventCity SEPARATELY from HQ (purely generic patterns + Venue/Held-at labels)
   let venueName = jsonLd.venueName || "";
   let venueSnippet = venueName;
   const venueSearchText = `${bodyText}\n${metaDescription}`;
+  if (!venueName) {
+    const labelVenueMatch = venueSearchText.match(
+      /\b(?:[Vv]enue\s*[:\-]|[Hh]eld\s+at|[Tt]aking\s+place\s+at|[Ll]ocation\s*[:\-])\s*([A-Z][A-Za-z0-9&.,'’\s-]{3,70}?)(?=\s*(?:\.|;|\||©|\n|$))/
+    );
+    if (labelVenueMatch && labelVenueMatch[1]) {
+      venueName = cleanText(labelVenueMatch[1]);
+      const start = labelVenueMatch.index ?? 0;
+      venueSnippet = cleanText(venueSearchText.slice(start, start + labelVenueMatch[0].length + 40));
+    }
+  }
   if (!venueName) {
     for (const re of VENUE_NAME_PATTERNS) {
       const m = venueSearchText.match(re);

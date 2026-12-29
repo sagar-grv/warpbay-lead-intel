@@ -326,15 +326,7 @@ export const CLIENT_WORK_PHRASES: RegExp[] = [
 ];
 
 export const VENUE_NAME_PATTERNS: RegExp[] = [
-  /\b(bombay\s+exhibition\s+cent(?:er|re)|bec\s*,?\s*nesco|nesco\s+exhibition)\b/i,
-  /\b(jio\s+world\s+(?:convention\s+)?cent(?:er|re)|jio\s+world\s+garden)\b/i,
-  /\b(india\s+expo\s+(?:cent(?:er|re)|mart)|ieml\s+greater\s+noida)\b/i,
-  /\b(pragati\s+maidan|bharat\s+mandapam|yashobhoomi|iicc\s+dwarka)\b/i,
-  /\b(bangalore\s+international\s+exhibition\s+cent(?:er|re)|biec)\b/i,
-  /\b(chennai\s+trade\s+cent(?:er|re)|ctc)\b/i,
-  /\b(hitex\s+exhibition\s+cent(?:er|re))\b/i,
-  /\b(helipad\s+exhibition\s+cent(?:er|re)|hec\s+gandhinagar)\b/i,
-  /\b(biswa\s+bangla\s+mela\s+prangan|milan\s+mela|science\s+city\s+kolkata)\b/i,
-  /\b(nsic\s+exhibition|auto\s+cluster\s+exhibition)\b/i,
+  /\b(?:[A-Za-z0-9&'-]+\s+){1,4}(?:exhibition|convention|expo|trade)\s+(?:cent(?:er|re)|mart|complex|hall|grounds?)\b/i,
+  /\b(?:fair\s*grounds?|conference\s+cent(?:er|re)|expo\s+arena|exhibition\s+park)\b/i,
   /\b(hall\s+\d+(?:\s*[,&]\s*\d+)*\s*(?:at|,|-)?)\b/i,
 ];
