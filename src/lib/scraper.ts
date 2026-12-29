@@ -623,15 +623,21 @@ export function sanitizeAddress(raw: string): string {
   ) {
     return "";
   }
-  // Reject nav breadcrumbs, form instructions, person+mobile lines, and truncated secretariat text
+  // Reject ASCII & Unicode breadcrumbs (>, ›, », |) followed by Home/Contact/About/form text
   if (
-    /\b(?:home\s+(?:>|\/)?\s*contact|fill\s+out\s+the\s+form|send\s+us\s+a\s+message|leave\s+a\s+message|enter\s+your\s+(?:name|email|message)|please\s+fill|submit\s+your\s+query)\b/i.test(
+    /(?:\bhome\b\s*[>›»|\/]|\b[>›»|]\s*(?:contact|home|about)\b|\b(?:fill\s+out\s+the\s+form|send\s+us\s+a\s+message|leave\s+a\s+message|enter\s+your\s+(?:name|email|message)|choose\s+a\s+topic|please\s+fill|submit\s+your\s+query)\b)/i.test(
       cleaned
     )
   ) {
     return "";
   }
-  if (/^(?:mr\.?|mrs\.?|ms\.?|dr\.?)\s+[A-Z][a-z]+.*\+?\d{10}/i.test(cleaned)) {
+  // Reject person + title/phone lines (with or without Mr./Ms./Dr.)
+  if (
+    /(?:^(?:mr\.?|mrs\.?|ms\.?|dr\.?)\s+[A-Z][a-z]+|\b(?:vice\s+president|manager|director|head\s+of|coordinator)\b).*(?:\b(?:mob|mobile|tel|phone|ph)\b\s*[:.]?\s*\+?\d|\+\d[\d\s-]{8,})/i.test(
+      cleaned
+    ) ||
+    /^[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2},\s*[A-Za-z\s]+?\b(?:mob|mobile|tel|phone)\s*[:.]/i.test(cleaned)
+  ) {
     return "";
   }
   if (/^secretariat\s*[:\-]?\s*.{0,16}$/i.test(cleaned)) {
@@ -1305,21 +1311,24 @@ function rankAndCapEmails(
     return { dom, isFree, isGovThirdParty, matchesOrg, matchesSite, isLowPriority };
   };
 
-  // Count primary organizer/site emails; if >= 2 exist, drop unrelated third-party/partner domains
-  const primaryGood = unique.filter((em) => {
-    const d = classifyDomain(em);
-    return !d.isFree && !d.isGovThirdParty && !d.isLowPriority && (d.matchesOrg || d.matchesSite);
-  });
-  const primaryAny = unique.filter((em) => {
+  // Rule 6: Drop utility inboxes (itsupport, privacy, webmaster, careers, hr, legal, dpo) whenever ANY non-utility email exists
+  const nonUtilityEmails = unique.filter((em) => !classifyDomain(em).isLowPriority);
+  let filtered = nonUtilityEmails.length > 0 ? nonUtilityEmails : unique;
+
+  // Rule 3: If ALL emails are third-party .gov/.nic domains (none matching site/org) and 3+ exist -> directory dump, drop ALL!
+  const anyMatchesSiteOrOrg = filtered.some((em) => {
     const d = classifyDomain(em);
     return !d.isFree && (d.matchesOrg || d.matchesSite);
   });
-
-  let filtered = unique;
-  if (primaryGood.length >= 1) {
-    // Drop low-priority utility inboxes (privacy@, webmaster@, careers@, itsupport@) when real organizer emails exist
-    filtered = filtered.filter((em) => !classifyDomain(em).isLowPriority);
+  const thirdPartyGovCount = filtered.filter((em) => classifyDomain(em).isGovThirdParty).length;
+  if (!anyMatchesSiteOrOrg && filtered.length >= 3 && thirdPartyGovCount === filtered.length) {
+    return [];
   }
+
+  const primaryAny = filtered.filter((em) => {
+    const d = classifyDomain(em);
+    return !d.isFree && (d.matchesOrg || d.matchesSite);
+  });
   if (primaryAny.length >= 2) {
     filtered = filtered.filter((em) => {
       const d = classifyDomain(em);
@@ -1947,7 +1956,16 @@ export function parseScrapeFromHtml(
 
   const finalFooterEmails = rankAndCapEmails(footerEmailsList, emailSources, siteRoot, organizerCandidate, 4);
   const finalEmails = rankAndCapEmails(allEmails, emailSources, siteRoot, organizerCandidate, 4);
-  const finalPhones = rankAndCapPhones(allPhones, phoneSources, hqCountry, 4);
+  // Rule 3: If all emails were dropped as a third-party .gov/.nic directory dump, drop matching unowned phones too
+  const droppedAsGovDirectory = allEmails.length >= 3 && finalEmails.length === 0 &&
+    allEmails.every((e) => /\.(gov|nic)\.[a-z]{2}$/i.test(getRootDomain(e)) && getRootDomain(e) !== siteRoot);
+  const finalPhones = droppedAsGovDirectory ? [] : rankAndCapPhones(allPhones, phoneSources, hqCountry, 4);
+
+  // Rule 6: Never leave state equal to country
+  const cleanHqState =
+    hqState && hqCountry && hqState.trim().toLowerCase() === hqCountry.trim().toLowerCase()
+      ? ""
+      : hqState;
 
   baseResult.title = title.slice(0, 180);
   baseResult.ogSiteName = ogSiteName;
@@ -1975,7 +1993,7 @@ export function parseScrapeFromHtml(
   baseResult.coOrganizers = coOrganizers;
   baseResult.aboutLegalName = aboutLegalName;
   baseResult.hqCity = hqCity;
-  baseResult.hqState = hqState;
+  baseResult.hqState = cleanHqState;
   baseResult.hqCountry = hqCountry;
   baseResult.hqAddress = hqAddress;
   baseResult.eventCity = eventCity;
@@ -1983,7 +2001,7 @@ export function parseScrapeFromHtml(
   baseResult.eventCountry = eventCountry;
   baseResult.venueName = venueName;
   baseResult.city = hqCity;
-  baseResult.state = hqState;
+  baseResult.state = cleanHqState;
   baseResult.country = hqCountry;
   baseResult.address = hqAddress;
   baseResult.faxNumbersExcluded = Array.from(faxExcludedAll).slice(0, 6);
@@ -1997,16 +2015,38 @@ export function parseScrapeFromHtml(
 
 export interface VariantFetchDeps {
   lookupDns: (host: string) => Promise<Array<{ address: string }>>;
+  lookupDoh?: (host: string) => Promise<boolean>;
   fetchUrl: (url: string, timeoutMs: number) => Promise<{ status: number; finalUrl: string; html: string }>;
 }
 
 const TLS_ERROR_RE = /CERT_|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME/i;
+
+async function checkPublicDoh(host: string): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const t = setTimeout(() => controller.abort(), 2500);
+    try {
+      const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=A`, {
+        headers: { accept: "application/dns-json" },
+        signal: controller.signal,
+      });
+      if (!res.ok) return false;
+      const data = (await res.json()) as { Answer?: Array<{ data?: string; type?: number }> };
+      return Array.isArray(data.Answer) && data.Answer.some((a) => a.type === 1 && typeof a.data === "string" && !isPrivateOrReservedIp(a.data));
+    } finally {
+      clearTimeout(t);
+    }
+  } catch {
+    return false;
+  }
+}
 
 export async function fetchWithVariantFallback(
   inputUrl: string,
   timeoutMs: number,
   deps: VariantFetchDeps = {
     lookupDns: (host) => dns.lookup(host, { all: true }),
+    lookupDoh: checkPublicDoh,
     fetchUrl: (url, ms) => fetchWithTimeout(url, ms, { maxBytes: MAX_HTML_BYTES, adaptive: true }),
   }
 ): Promise<{
@@ -2042,6 +2082,22 @@ export async function fetchWithVariantFallback(
     return { fetched: null, siteStateOverride: "blocked", error: "Blocked private or reserved IP" };
   }
   if (reachableHosts.length === 0) {
+    // Rule 8: Check public DoH before marking Dead (SSRF protections for fetching stay unchanged)
+    const dohFn = deps.lookupDoh || checkPublicDoh;
+    let dohResolved = false;
+    for (const h of hostVariants) {
+      if (await dohFn(h)) {
+        dohResolved = true;
+        break;
+      }
+    }
+    if (dohResolved) {
+      return {
+        fetched: null,
+        siteStateOverride: "blocked",
+        error: "DNS resolution failed locally, verify manually",
+      };
+    }
     return { fetched: null, siteStateOverride: "dead", error: "DNS not found (ENOTFOUND)" };
   }
 
@@ -2230,7 +2286,8 @@ export async function scrapeWebsite(
   // Discover priority internal pages: contact -> about -> privacy -> events/portfolio
   const $ = cheerio.load(fetched.html);
   const links = discoverDepth2Links($, fetched.finalUrl, depth);
-  const fallbackPaths = ["/contact", "/contact-us", "/about", "/about-us", "/privacy-policy"];
+  // Also crawl privacy/terms/organiser subpages when looking for local subsidiary legal entity
+  const fallbackPaths = ["/contact", "/contact-us", "/about", "/about-us", "/privacy-policy", "/terms"];
   const orderedSubTargets: string[] = [
     ...links.contact,
     ...links.about,

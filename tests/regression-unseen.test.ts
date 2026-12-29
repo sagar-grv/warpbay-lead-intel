@@ -241,4 +241,84 @@ describe("unseen-batch generic patterns", () => {
     );
     assert.ok(assocHouse.organizerCandidate?.includes("Allied Builders Association"));
   });
+
+  it("8. drops third-party .gov directory dumps, utility inboxes, Unicode breadcrumbs, bare Mob: lines & state=country", () => {
+    const dirHtml = `<html><head><title>Industry Council 2027</title></head><body>
+      <p>dcdi-north@example.gov.in | dcdi-south@example.gov.in | dcdi-east@example.gov.in</p>
+      <p>+91 11 2222 3333 | +91 22 4444 5555</p>
+    </body></html>`;
+    const dirScrape = parseScrapeFromHtml("https://council-site.org", "https://council-site.org", 200, dirHtml);
+    assert.deepEqual(dirScrape.emails, []);
+    assert.deepEqual(dirScrape.phones, []);
+
+    const utilHtml = `<html><head><title>Expo Co</title></head><body>
+      <footer><p>itsupport@abbrev-co.example | wood@abbrev-co.example</p></footer>
+    </body></html>`;
+    const utilScrape = parseScrapeFromHtml("https://expoco.example", "https://expoco.example", 200, utilHtml);
+    assert.deepEqual(utilScrape.emails, ["wood@abbrev-co.example"]);
+
+    assert.equal(sanitizeAddress("Home › Contact Contact Expo 2027 Choose a topic"), "");
+    assert.equal(sanitizeAddress("Home » About Us 12 Main Rd, Mumbai 400001"), "");
+    assert.equal(sanitizeAddress("Rahul Kumar, Vice President Mob: +91 98110 78179"), "");
+  });
+
+  it("9. runs Government detection on LLM-resolved org name and prioritizes B2C cap 55 over Government", () => {
+    const govBookFair = parseScrapeFromHtml(
+      "https://books.gov.in",
+      "https://books.gov.in",
+      200,
+      `<html><head><title>National Book Fair 2027</title></head><body>
+        <p>Public book fair with general public entry. Book a stall.</p>
+        <footer><p>Department of Culture | info@books.gov.in</p></footer>
+      </body></html>`
+    );
+    const sig1 = detectSignals(govBookFair);
+    assert.equal(mapToCanonicalType("Organizer", "", govBookFair, sig1), "B2C expo");
+    assert.equal(capScoreByTypeAndNotes(84, "B2C expo", "Government organizer", { siteState: "ok" }), 55);
+
+    const stateSummit = parseScrapeFromHtml(
+      "https://statesummit.example",
+      "https://statesummit.example",
+      200,
+      `<html><head><title>State Innovation Summit 2027</title></head><body>
+        <p>Exhibitor registration and delegate registration open.</p>
+        <footer><p>hello@statesummit.example</p></footer>
+      </body></html>`
+    );
+    const sig2 = detectSignals(stateSummit);
+    assert.equal(
+      mapToCanonicalType("Organizer", "", stateSummit, sig2, "Government of ExampleState"),
+      "Government (also organizes)"
+    );
+  });
+
+  it("10. tightens Venue + Organizer guard and keeps bare-domain Organizer blank", async () => {
+    const renter = parseScrapeFromHtml(
+      "https://renter-expo.example",
+      "https://renter-expo.example",
+      200,
+      `<html><head><title>Drinks & Spirits Expo 2027</title></head><body>
+        <p>We run our own shows at Metro Convention Centre, Bengaluru. Book your stall.</p>
+        <footer><p>Organised by Alpha Ventures Pvt. Ltd. | info@renter-expo.example | Address: 12 MG Road, Bengaluru 560001</p></footer>
+      </body></html>`
+    );
+    const sig = detectSignals(renter);
+    assert.notEqual(mapToCanonicalType("Organizer", "", renter, sig, "Alpha Ventures Pvt. Ltd."), "Venue + Organizer");
+
+    const dohRes = await fetchWithVariantFallback("https://local-dns-miss.example", 3000, {
+      lookupDns: async () => { throw new Error("ENOTFOUND"); },
+      lookupDoh: async () => true,
+      fetchUrl: async () => { throw new Error("unreachable"); },
+    });
+    assert.equal(dohRes.fetched, null);
+    assert.equal(dohRes.siteStateOverride, "blocked");
+    assert.match(dohRes.error || "", /DNS resolution failed locally/i);
+
+    const bothMiss = await fetchWithVariantFallback("https://truly-dead.example", 3000, {
+      lookupDns: async () => { throw new Error("ENOTFOUND"); },
+      lookupDoh: async () => false,
+      fetchUrl: async () => { throw new Error("unreachable"); },
+    });
+    assert.equal(bothMiss.siteStateOverride, "dead");
+  });
 });
