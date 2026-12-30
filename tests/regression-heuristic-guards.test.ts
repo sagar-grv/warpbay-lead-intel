@@ -197,7 +197,7 @@ describe("heuristic & organizer guard generic patterns", () => {
       "https://venue-sep.example",
       "https://venue-sep.example",
       200,
-      `<html><head><title>Photonics Sample 2027</title></head><body><p>Trade show at Metro Exhibition Centre, Bengaluru. Book your stall.</p></body></html>`
+      `<html><head><title>Photonics Sample Trade Show 2027</title></head><body><p>Leading international B2B trade show hosted at Metro Exhibition Centre, Bengaluru featuring laser technology, optical systems, and photonics manufacturers from across Asia and Europe. Book your stall today and meet hundreds of qualified industrial buyers.</p></body></html>`
     );
     const out = finalizeClassifiedRow(
       {
