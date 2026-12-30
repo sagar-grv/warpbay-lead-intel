@@ -136,10 +136,10 @@ const CLIENT_SERVICE_DOMINANT_RE =
   /\b(?:for\s+clients|on\s+behalf\s+of\s+clients|\bpco\b|\bdmc\b|agency\s+service|weddings?|brand\s+activations?|mice\s+services?|only\s+client\s+service|purely\s+client\s+work)\b/i;
 
 const REPRESENTATION_AGENCY_RE =
-  /\b(?:travel\s+representation|representation\s+company|representation\s+agency|sales\s+agent|india\s+representative|(?:event\s+agency\s*\/\s*)?representative\s+for\s+(?:foreign|international)\s+trade\s+fairs?|acts?\s+as\s+(?:a\s+|an?\s+)?(?:event\s+agency\s*\/\s*)?representative|represents?\s+international\s+event\s+organi[sz]ers?|sales\s+(?:and|&)\s+marketing\s+agency\s+for\s+international\s+events?|representing\s+international\s+events?|agent\s+for\s+international\s+trade\s+fairs?|rather\s+than\s+owning\s+the\s+primary\s+events?|marketing\s+services?\s+for\s+foreign\s+trade|pavilion\s+sales|official\s+representative\s+for)\b/i;
+  /\b(?:travel\s+representation|representation\s+company|representation\s+agency|sales\s+agent|india\s+representative|(?:event\s+agency\s*\/\s*)?representative\s+for\s+(?:foreign|international)\s+trade\s+fairs?|acts?\s+as\s+(?:a\s+|an?\s+)?(?:event\s+agency\s*\/\s*)?representative|represents?\s+international\s+event\s+organi[sz]ers?|sales\s+(?:and|&)\s+marketing\s+agency\s+for\s+international\s+events?|representing\s+(?:foreign|international)\s+(?:trade\s+fairs?|exhibitions?|events?|event\s+organi[sz]ers?)|(?:event|marketing|sales|pr|exhibition)(?:\s+(?:and|&)\s+(?:event|marketing|sales|pr|exhibition))*\s+agency\s+representing\s+(?:foreign|international)\s+(?:trade\s+fairs?|exhibitions?|events?|organi[sz]ers?)|agent\s+for\s+international\s+trade\s+fairs?|rather\s+than\s+owning\s+the\s+primary\s+events?|marketing\s+services?\s+for\s+foreign\s+trade|pavilion\s+sales|official\s+representative\s+for)\b/i;
 
 const AGENCY_PCO_SERVICE_RE =
-  /\b(?:professional\s+conference\s+organi[sz]er|\bpco\b|association\s+management\s+services?|congress\s+management\s+services?|exhibition\s+management\s+services?|event\s+management\s+agency\s+for\s+(?:medical\s+|healthcare\s+)?(?:associations?|hospitals?|pharmaceutical|pharma|clients?)|specialized\s+event\s+management\s+agency|wedding\s+planning\s+services?|tours?,?\s+conferences?,?\s+(?:and|&)\s+wedding|travel,?\s+mice,?\s+and\s+event\s+agency)\b/i;
+  /\b(?:professional\s+conference\s+organi[sz]er|\bpco\b|association\s+management\s+services?|congress\s+management\s+services?|exhibition\s+management\s+services?|event\s+management\s+agency\s+for\s+(?:medical\s+|healthcare\s+)?(?:associations?|hospitals?|pharmaceutical|pharma|clients?)|specialized\s+event\s+management\s+agency|wedding\s+planning\s+services?|tours?,?\s+conferences?,?\s+(?:and|&)\s+wedding|travel,?\s+(?:tour\s+operator,?\s+(?:and\s+)?)?mice(?:\s+event\s+management)?\s+(?:and\s+event\s+)?agency|(?:travel\s+agency|tour\s+operator|tours?\s+(?:and|&)\s+travels?|mice\s+agency|event\s+management\s+agency)\b[^.;]{0,60}\b(?:handling\s+)?(?:tours?|conferences?|weddings?|wedding\s+planning)|not\s+(?:an?\s+)?organi[sz]er\s+of\s+(?:its\s+)?own\s+(?:independent\s+)?(?:trade\s+expo|trade\s+show|b2b\s+expo|exhibition)|not\s+a\s+proprietary\s+(?:trade\s+show|expo|event)\s+organi[sz]er|rather\s+than\s+being\s+a\s+proprietary\s+(?:trade\s+show|expo|event\s+)?organi[sz]er)\b/i;
 
 const VENUE_OPERATOR_CAP_RE =
   /\b(?:venue\s+provider|exhibition\s+cent(?:er|re)\s+operator|operates?\s+the\s+[^.;]{0,40}(?:exhibition|convention)\s+cent(?:er|re)|acting\s+as\s+a\s+venue\s+provider|venue\s+rather\s+than\s+(?:a\s+)?direct)\b/i;
@@ -148,10 +148,10 @@ const CONSULTANCY_NEGATION_RE =
   /\b(?:consultancy\s+firm\s+that\s+occasionally\s+hosts?\s+webinars?|occasionally\s+hosts?\s+webinars?|not\s+a\s+b2b\s+trade\s+show(?:\s+or\s+exhibition)?\s+organi[sz]er|not\s+an\s+exhibition\s+organi[sz]er)\b/i;
 
 const INTERNAL_ASSOC_RE =
-  /\b(?:internal\s+meetings?|member-only\s+conferences?|internal\s+conferences?|meetings?\s+(?:and\s+conferences?\s+)?for\s+its\s+members)\b/i;
+  /\b(?:internal\s+meetings?|general\s+body\s+meetings?|member-only\s+conferences?|internal\s+conferences?|meetings?\s+(?:and\s+conferences?\s+)?for\s+(?:its\s+)?members)\b/i;
 
 const HIJACKED_DOMAIN_RE =
-  /\b(?:hijacked\s+domain|domain\s+is\s+hijacked|gambling|esports\s+misuse|unrelated\s+footer|domain\s+misuse|misused\s+to\s+host\s+gambling)\b/i;
+  /\b(?:hijacked\s+domain|domain\s+is\s+hijacked|compromised\s+or\s+hijacked|gambling|esports\s+misuse|unrelated\s+footer|domain\s+misuse|misused\s+to\s+host\s+gambling)\b/i;
 
 const TRUST_SOCIAL_WELLNESS_RE =
   /\b(?:trust\/social\s+organization|social\s+organization|wellness\s+promotion|promoting\s+wellness|spiritual\s+organization|charitable\s+trust|charitable\s+organization|community\s+organization|sustainable\s+living)\b/i;
@@ -1743,6 +1743,24 @@ export function finalizeClassifiedRow(
   ) {
     canonicalType = "Association (also organizes)";
   }
+  // Private legal entity with NO assoc/govt identity word resets LLM-returned Association or Government!
+  const companyAndOrgName = `${draft.companyOrEventName} ${finalOrgName}`;
+  const hasAssocOrGovtIdentity =
+    /\b(?:association|society|federation|chamber|council|ministry|department|government)\b/i.test(
+      companyAndOrgName.replace(/\b(?:supporting\s+association|association\s+partner|industry\s+partner|association\s+management)\b[^.;,\n]{0,40}/gi, " ")
+    );
+  const hasPrivateSuffixForReset =
+    /\b(?:pvt\.?\s*ltd\.?|private\s+limited|llp|inc\.?|llc|ltd\.?|gmbh)\b/i.test(companyAndOrgName);
+  if (
+    (canonicalType === "Association (also organizes)" || canonicalType === "Government (also organizes)") &&
+    !hasExplicitMinistryOrg &&
+    hasPrivateSuffixForReset &&
+    !hasAssocOrGovtIdentity
+  ) {
+    if (BUSINESS_MEDIA_ENTITY_RE.test(companyAndOrgName)) canonicalType = "Media + Events";
+    else if (/\b(conference|summit|webinar|seminar)\b/i.test(`${draft.eventType} ${draft.notes || ""}`)) canonicalType = "Organizer (B2B conference)";
+    else canonicalType = "Organizer (trade show)";
+  }
   // Private legal entity organizing FOR government agencies stays Organizer, NOT Government
   if (
     canonicalType === "Government (also organizes)" &&
@@ -1779,7 +1797,7 @@ export function finalizeClassifiedRow(
   const flagshipCorpus = `${scrape.title} ${scrape.metaDescription} ${scrape.bodyText} ${draft.notes || ""}`;
   const hasFlagshipEvent =
     FLAGSHIP_EVENT_RE.test(flagshipCorpus) &&
-    !/\bno\s+flagship\s+event|\bnot\s+own\s+event|\bdoes\s+not\s+organize\s+its\s+own\s+proprietary/i.test(draft.notes || "");
+    !/\bno\s+flagship\s+event|\bnot\s+own\s+event|\bdoes\s+not\s+organize\s+its\s+own\s+proprietary|\bnot\s+(?:an?\s+)?organi[sz]er\s+of\s+(?:its\s+)?own\b/i.test(draft.notes || "");
   if (
     hasFlagshipEvent &&
     (canonicalType === "Stall fabrication" || canonicalType === "Event agency") &&
@@ -1807,10 +1825,14 @@ export function finalizeClassifiedRow(
   const isConsultancyNegationEvidence =
     CONSULTANCY_NEGATION_RE.test(`${draft.notes || ""} ${scrape.bodyText.slice(0, 1200)}`) &&
     !hasClearOwnEventEvidence;
+  const hasExternalB2bExpoProof =
+    signals.hasOwnRegistrationProof ||
+    /\b(?:exhibitor\s+registration|visitor\s+registration|book\s+(?:a|your)\s+(?:stall|stand|booth)|floor\s+plan|sponsorship\s+opportunities)\b/i.test(
+      `${scrape.title} ${scrape.metaDescription} ${scrape.bodyText}`
+    );
   const isInternalAssocEvidence =
-    canonicalType === "Association (also organizes)" &&
     INTERNAL_ASSOC_RE.test(`${draft.notes || ""} ${scrape.bodyText.slice(0, 1200)}`) &&
-    !signals.hasOwnRegistrationProof;
+    !hasExternalB2bExpoProof;
   if (isHijackedDomain) {
     canonicalType = "Other company";
   } else if (isRepEvidence || isAgencyPcoEvidence) {
@@ -1819,6 +1841,13 @@ export function finalizeClassifiedRow(
     canonicalType = "Venue";
   } else if (isConsultancyNegationEvidence) {
     canonicalType = "Other company";
+  } else if (
+    isInternalAssocEvidence &&
+    /\b(?:regional\s+body|association|society|federation|council|conference\s+body|conference\s+of)\b/i.test(
+      `${draft.companyOrEventName} ${finalOrgName} ${draft.notes || ""}`
+    )
+  ) {
+    canonicalType = "Association (also organizes)";
   }
 
   // 6. If Government type chosen, never keep a private secretariat/agency company as Organizer Name
@@ -1976,9 +2005,9 @@ export function finalizeClassifiedRow(
   ) {
     finalScore = 22;
   }
-  // Seminar / webinar / coaching / training / consulting without expo/trade show evidence <= 66
+  // Seminar / webinar / coaching / training / consulting without expo/trade show evidence <= 66 (<= 72 for pure conference/summit)
   if (
-    /\b(seminar|webinar|coaching|training|consulting)\b/i.test(`${draft.companyOrEventName} ${draft.eventType} ${draft.notes || ""}`) &&
+    /\b(seminars?|webinars?|coaching|training|consulting)\b/i.test(`${draft.companyOrEventName} ${finalOrgName} ${scrape.title} ${draft.eventType} ${draft.notes || ""}`) &&
     !/\b(expo|trade\s+show|trade\s+fair|exhibition)\b/i.test(`${draft.eventType} ${signals.positiveSignals.join(" ")}`) &&
     finalScore > 66
   ) {
@@ -2018,9 +2047,11 @@ export function finalizeClassifiedRow(
       finalOrgVerified = false;
     }
   }
-  // Hijacked / gambling / domain misuse -> score <= 5 and blank organizer + ALL contacts & location
+  // Hijacked / gambling / domain misuse -> score <= 5, wipe company name, organizer, ALL contacts & location
+  let finalCompanyName = draft.companyOrEventName;
   if (isHijackedDomain) {
     finalScore = Math.min(finalScore, 5);
+    finalCompanyName = "Hijacked domain";
     finalOrgName = "";
     finalOrgVerified = false;
     finalEmails = [];
@@ -2170,7 +2201,7 @@ export function finalizeClassifiedRow(
   }
 
   return {
-    companyOrEventName: draft.companyOrEventName,
+    companyOrEventName: finalCompanyName,
     type: canonicalType,
     eventType: draft.eventType,
     score: Math.max(0, finalScore),

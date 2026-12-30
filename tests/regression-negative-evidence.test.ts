@@ -502,4 +502,306 @@ describe("negative-evidence override generic guards", () => {
     assert.equal(gRow.type, "Government (also organizes)");
     assert.ok(gRow.score >= 70 && gRow.score <= 84);
   });
+
+  it("21. resets LLM-returned Association type on private Pvt Ltd entity with conference evidence", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://priv-conf.example",
+      "https://priv-conf.example",
+      200,
+      `<html><head><title>Apex Global Conferences</title></head><body><p>${longBody("Private organizer running multiple global B2B technology conferences and summits with dated 2027 editions.")}</p><footer><p>info@priv-conf.example</p></footer></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Apex Global Conferences",
+        rawType: "Association (also organizes)",
+        eventType: "Conference / Summit",
+        score: 84,
+        organizerName: "Apex Conferences Pvt Ltd",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "London",
+        state: "",
+        country: "UK",
+        address: "",
+        notes: "Organizer of multiple global B2B technology conferences and summits.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.notEqual(out.type, "Association (also organizes)");
+    assert.match(out.type, /^Organizer/);
+  });
+
+  it("22. resets LLM-returned Government type on private entity organizing for government clients", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://priv-govclient.example",
+      "https://priv-govclient.example",
+      200,
+      `<html><head><title>Nova Exhibitions LLP</title></head><body><p>${longBody("Exhibition company organizing education exhibitions and career fairs for government clients and agencies.")}</p><footer><p>info@priv-govclient.example</p></footer></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Nova Exhibitions LLP",
+        rawType: "Government (also organizes)",
+        eventType: "exhibition",
+        score: 84,
+        organizerName: "Nova Exhibitions LLP",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "Pune",
+        state: "Maharashtra",
+        country: "India",
+        address: "",
+        notes: "Organizes exhibitions for international government clients.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.notEqual(out.type, "Government (also organizes)");
+    assert.match(out.type, /^Organizer/);
+  });
+
+  it("23. seminar-named conference organizer without expo caps at <= 72", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://apex-seminars.example",
+      "https://apex-seminars.example",
+      200,
+      `<html><head><title>Apex Seminars</title></head><body><p>${longBody("Global B2B technology conferences and leadership summits across Europe and Asia with 2027 dates.")}</p><footer><p>info@apex-seminars.example | 10 Main Street, London EC4N 7HR, UK</p></footer></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Apex Seminars",
+        rawType: "Association (also organizes)",
+        eventType: "Conference / Summit",
+        score: 84,
+        organizerName: "Apex Seminars Pvt Ltd",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "London",
+        state: "",
+        country: "UK",
+        address: "10 Main Street, London EC4N 7HR, UK",
+        notes: "Organizer of multiple B2B technology conferences and summits.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.notEqual(out.type, "Association (also organizes)");
+    assert.ok(out.score <= 72, `Expected <=72, got ${out.score}`);
+  });
+
+  it("24. catches agency representing foreign trade fairs verb form and caps at Event agency <= 45", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://agency-rep.example",
+      "https://agency-rep.example",
+      200,
+      `<html><head><title>Sample Marketing</title></head><body><p>${longBody("Event and marketing agency representing foreign trade fairs and international exhibitions.")}</p></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Sample Marketing",
+        rawType: "Organizer (trade show)",
+        eventType: "Exhibitions",
+        score: 72,
+        organizerName: "Sample Marketing Services",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "",
+        state: "",
+        country: "India",
+        address: "",
+        notes: "Operates as an event and marketing agency representing foreign trade fairs and organizing events.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.type, "Event agency");
+    assert.ok(out.score <= 45, `Expected <=45, got ${out.score}`);
+  });
+
+  it("25. catches 'representing international event organizers' verb form and ignores ordinary legal representative", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://intl-rep.example",
+      "https://intl-rep.example",
+      200,
+      `<html><head><title>Orbit Sales</title></head><body><p>${longBody("Sales agency representing international event organizers across South Asia.")}</p></body></html>`
+    );
+    const repOut = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Orbit Sales",
+        rawType: "Organizer",
+        eventType: "trade fair",
+        score: 75,
+        organizerName: "Orbit Sales Pvt Ltd",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "",
+        state: "",
+        country: "India",
+        address: "",
+        notes: "Sales agency representing international event organizers.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(repOut.type, "Event agency");
+    assert.ok(repOut.score <= 45);
+
+    const legalScrape = parseScrapeFromHtml(
+      "https://true-fair.example",
+      "https://true-fair.example",
+      200,
+      `<html><head><title>True Expo 2027</title></head><body><p>${longBody("Flagship B2B trade show with book your stall and exhibitor registration. Legal representative listed in privacy terms.")}</p><footer><p>True Expo Pvt Ltd | info@true-fair.example</p></footer></body></html>`
+    );
+    const legalOut = finalizeClassifiedRow(
+      {
+        companyOrEventName: "True Expo 2027",
+        rawType: "Organizer",
+        eventType: "trade show",
+        score: 85,
+        organizerName: "True Expo Pvt Ltd",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "Mumbai",
+        state: "Maharashtra",
+        country: "India",
+        address: "",
+        notes: "Authorized representative contact listed in footer privacy policy.",
+      },
+      legalScrape,
+      detectSignals(legalScrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.match(legalOut.type, /^Organizer/);
+  });
+
+  it("26. caps internal meetings and general body meetings at <= 45 even when LLM returns Organizer conference", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://regional-body.example",
+      "https://regional-body.example",
+      200,
+      `<html><head><title>Regional Conference Body</title></head><body><p>${longBody("Regional body organizing internal meetings, general body meetings, and joint conferences for its members.")}</p></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Regional Conference Body",
+        rawType: "Organizer (B2B conference)",
+        eventType: "Conference",
+        score: 66,
+        organizerName: "Regional Conference Body",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "",
+        state: "",
+        country: "India",
+        address: "",
+        notes: "Regional body organizing internal meetings, general body meetings, and joint conferences rather than commercial trade shows or expos.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.type, "Association (also organizes)");
+    assert.ok(out.score <= 45, `Expected <=45, got ${out.score}`);
+  });
+
+  it("27. caps tour operator & MICE agency handling tours and weddings at Event agency <= 45", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://tour-mice.example",
+      "https://tour-mice.example",
+      200,
+      `<html><head><title>Sample Travel Group</title></head><body><p>${longBody("Travel, tour operator, and MICE event management agency handling tours, conferences, and weddings.")}</p></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Sample Travel Group",
+        rawType: "Organizer (expo + conference)",
+        eventType: "MICE Tours",
+        score: 66,
+        organizerName: "Sample Travel Group",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "New Delhi",
+        state: "Delhi",
+        country: "India",
+        address: "",
+        notes: "Travel, tour operator, and MICE event management agency handling tours, conferences, and weddings.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.type, "Event agency");
+    assert.ok(out.score <= 45, `Expected <=45, got ${out.score}`);
+  });
+
+  it("28. caps 'not an organizer of its own independent trade expo' negation at Event agency <= 45", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://neg-own.example",
+      "https://neg-own.example",
+      200,
+      `<html><head><title>Beta Events</title></head><body><p>${longBody("Full-service event agency delivering corporate meetings and conferences for clients.")}</p></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Beta Events",
+        rawType: "Organizer (expo + conference)",
+        eventType: "conferences",
+        score: 66,
+        organizerName: "Beta Events",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "",
+        state: "",
+        country: "India",
+        address: "",
+        notes: "Beta Events is not an organizer of its own independent trade expo.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.equal(out.type, "Event agency");
+    assert.ok(out.score <= 45, `Expected <=45, got ${out.score}`);
+  });
+
+  it("29. hijacked domain wipes company/event name as well as organizer, contacts, and location (score <= 5)", () => {
+    const scrape = parseScrapeFromHtml(
+      "https://compromised-sample.example",
+      "https://compromised-sample.example",
+      200,
+      `<html><head><title>Bad Gambling Title</title></head><body><p>${longBody("Compromised gambling and esports page with unrelated footer.")}</p><footer><p>user@unrelated-school.edu | 025-85811382</p></footer></body></html>`
+    );
+    const out = finalizeClassifiedRow(
+      {
+        companyOrEventName: "Bad Gambling Title",
+        rawType: "Other company",
+        eventType: "",
+        score: 12,
+        organizerName: "Unrelated School",
+        organizerVerified: true,
+        isBrandFallback: false,
+        city: "SampleCity",
+        state: "",
+        country: "SampleCountry",
+        address: "",
+        notes: "The website content appears to be compromised or hijacked, displaying unrelated gambling meta descriptions.",
+      },
+      scrape,
+      detectSignals(scrape),
+      { mode: "llm", quoteVerified: true }
+    );
+    assert.ok(out.score <= 5, `Expected <=5, got ${out.score}`);
+    assert.equal(out.companyOrEventName, "Hijacked domain");
+    assert.equal(out.organizerName, "");
+    assert.deepEqual(out.emails, []);
+    assert.deepEqual(out.phones, []);
+    assert.equal(out.city, "");
+    assert.equal(out.country, "");
+  });
 });
