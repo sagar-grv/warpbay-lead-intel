@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Play, Upload, X } from "lucide-react";
 import { SAMPLE_URLS } from "@/lib/sample-data";
 import { CrawlDepth } from "@/lib/types";
@@ -70,6 +70,15 @@ export function NewJobModal({
 
   const parsed = useMemo(() => parseAndDedupeUrls(rawInput), [rawInput]);
 
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   function handleFile(file: File) {
@@ -82,9 +91,17 @@ export function NewJobModal({
   }
 
   return (
-    <div className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
+    <div
+      className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="new-job-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
-        className={`glass-panel animate-modal-in w-full max-w-2xl rounded-2xl border p-6 shadow-2xl ${
+        className={`glass-panel animate-modal-in max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border p-6 shadow-2xl ${
           dragging ? "border-accent ring-2 ring-violet-500/30" : "border-border"
         }`}
         onDragOver={(e) => {
@@ -101,7 +118,9 @@ export function NewJobModal({
       >
         <div className="mb-4 flex items-start justify-between">
           <div>
-            <h2 className="text-lg font-semibold text-ink">New screening job</h2>
+            <h2 id="new-job-title" className="text-lg font-semibold text-ink">
+              New screening job
+            </h2>
             <p className="mt-0.5 text-xs text-ink-dim">
               Paste URLs or drop a CSV/TXT file. Duplicates are automatically removed.
             </p>
@@ -109,19 +128,23 @@ export function NewJobModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close new screening job modal"
             className="btn-tactile rounded-lg p-1.5 text-ink-muted hover:bg-surface-elevated hover:text-ink"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <input
             type="text"
+            name="batchName"
+            autoComplete="off"
+            aria-label="Job name"
             value={batchName}
             onChange={(e) => setBatchName(e.target.value)}
-            placeholder="Job name (e.g. Meta benchmark v5)"
-            className="flex-1 min-w-[200px] rounded-lg border border-border bg-canvas px-3 py-2 text-xs text-ink outline-none focus:border-accent"
+            placeholder="Job name (e.g. Meta benchmark v5)…"
+            className="min-w-[200px] flex-1 rounded-lg border border-border bg-canvas px-3 py-2 text-xs text-ink focus:border-accent"
           />
           <button
             type="button"
@@ -152,13 +175,16 @@ export function NewJobModal({
         </div>
 
         <textarea
+          name="urls"
+          aria-label="Website URLs to screen"
+          spellCheck={false}
           value={rawInput}
           onChange={(e) => setRawInput(e.target.value)}
           rows={7}
           placeholder={
             "https://www.cems-global.com\nhttps://www.giftsworldexpo.com/\nhttps://www.hblfshow.com/\nhttps://www.hyve.group"
           }
-          className="w-full resize-y rounded-xl border border-border bg-canvas px-3.5 py-2.5 font-mono text-xs leading-relaxed text-ink placeholder:text-ink-dim outline-none focus:border-accent"
+          className="w-full resize-y rounded-xl border border-border bg-canvas px-3.5 py-2.5 font-mono text-xs leading-relaxed text-ink placeholder:text-ink-dim focus:border-accent"
         />
 
         {/* 02 CONFIGURATION — exact 3-depth selector */}
@@ -225,7 +251,7 @@ export function NewJobModal({
               <select
                 value={chunkSize}
                 onChange={(e) => setChunkSize(Number(e.target.value))}
-                className="rounded border border-border bg-canvas px-1.5 py-1 font-mono text-xs text-ink outline-none"
+                className="rounded border border-border bg-canvas px-1.5 py-1 font-mono text-xs text-ink focus:border-accent"
               >
                 <option value={4}>4</option>
                 <option value={6}>6</option>
@@ -237,7 +263,7 @@ export function NewJobModal({
               <select
                 value={concurrency}
                 onChange={(e) => setConcurrency(Number(e.target.value))}
-                className="rounded border border-border bg-canvas px-1.5 py-1 font-mono text-xs text-ink outline-none"
+                className="rounded border border-border bg-canvas px-1.5 py-1 font-mono text-xs text-ink focus:border-accent"
               >
                 <option value={2}>2</option>
                 <option value={4}>4</option>

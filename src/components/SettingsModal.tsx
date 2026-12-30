@@ -44,46 +44,7 @@ export function SettingsModal({
       if (e.key === "Escape") onClose();
     }
     window.addEventListener("keydown", onKeyDown);
-    async function handleUnlock() {
-    if (!passcode.trim()) return;
-    setAuthBusy(true);
-    setAuthMsg(null);
-    try {
-      const res = await fetch("/api/auth/unlock", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ passcode: passcode.trim() }),
-      });
-      const data = await res.json();
-      if (data.ok) {
-        setPasscode("");
-        setAuthMsg({ ok: true, msg: "Reviewer AI access unlocked (HttpOnly cookie)." });
-        onAuthChange?.();
-      } else {
-        setAuthMsg({ ok: false, msg: data.error || "Invalid passcode." });
-      }
-    } catch {
-      setAuthMsg({ ok: false, msg: "Network error unlocking session." });
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
-  async function handleLock() {
-    setAuthBusy(true);
-    setAuthMsg(null);
-    try {
-      await fetch("/api/auth/lock", { method: "POST" });
-      setAuthMsg({ ok: true, msg: "Locked back to Heuristic ($0) / BYOK mode." });
-      onAuthChange?.();
-    } catch {
-      setAuthMsg({ ok: false, msg: "Could not lock session." });
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
-  return () => window.removeEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
   if (!open) return null;
@@ -181,22 +142,28 @@ export function SettingsModal({
   return (
     <div
       className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-modal-title"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="glass-panel animate-modal-in flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl border border-white/15 shadow-2xl">
+      <div className="glass-panel animate-modal-in flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl border border-border shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-border-subtle px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <KeyRound className="h-4 w-4 text-accent" />
-            <h2 className="text-sm font-semibold text-ink">Free LLM & Provider Settings</h2>
+            <KeyRound className="h-4 w-4 text-accent" aria-hidden="true" />
+            <h2 id="settings-modal-title" className="text-sm font-semibold text-ink">
+              Free LLM &amp; Provider Settings
+            </h2>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-ink-muted transition hover:bg-surface-elevated hover:text-ink"
+            className="btn-tactile rounded-lg p-1.5 text-ink-muted hover:bg-surface-elevated hover:text-ink"
             aria-label="Close settings"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -248,9 +215,9 @@ export function SettingsModal({
                 type="button"
                 disabled={authBusy}
                 onClick={() => void handleLock()}
-                className="rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium text-ink hover:border-rose-400 disabled:opacity-50"
+                className="btn-tactile rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium text-ink hover:border-rose-400 disabled:opacity-50"
               >
-                {authBusy ? "Locking..." : "Lock session"}
+                {authBusy ? "Locking…" : "Lock session"}
               </button>
             ) : (
               <div className="flex gap-2">
@@ -265,7 +232,7 @@ export function SettingsModal({
                     }
                   }}
                   placeholder="Enter reviewer passcode"
-                  className="flex-1 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 font-mono text-xs text-ink outline-none focus:border-accent"
+                  className="flex-1 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 font-mono text-xs text-ink focus:border-accent"
                 />
                 <button
                   type="button"
@@ -291,7 +258,7 @@ export function SettingsModal({
             <select
               value={draft.provider}
               onChange={(e) => setDraft({ ...draft, provider: e.target.value as LLMProvider })}
-              className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-2 text-sm text-ink outline-none focus:border-accent"
+              className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-2 text-sm text-ink focus:border-accent"
             >
               <option value="auto">Auto (Round-robin Groq/Gemini → NVIDIA → OpenRouter → Heuristic)</option>
               <option value="groq">Groq first (auto-fallback to other models/providers)</option>
@@ -450,7 +417,7 @@ export function SettingsModal({
               value={draft.nvidiaModel || ""}
               onChange={(e) => setDraft({ ...draft, nvidiaModel: e.target.value })}
               placeholder="Model (default: meta/llama-3.1-8b-instruct)"
-              className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-1.5 font-mono text-[11px] text-ink outline-none focus:border-accent"
+              className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-1.5 font-mono text-[11px] text-ink focus:border-accent"
             />
             {testResult.nvidia && (
               <p
@@ -537,14 +504,14 @@ export function SettingsModal({
               value={draft.sheetsWebhookUrl || ""}
               onChange={(e) => setDraft({ ...draft, sheetsWebhookUrl: e.target.value })}
               placeholder="https://script.google.com/macros/s/.../exec"
-              className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-1.5 font-mono text-xs text-ink outline-none focus:border-accent"
+              className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-1.5 font-mono text-xs text-ink focus:border-accent"
             />
             <input
               type="password"
               value={draft.sheetsWebhookSecret || ""}
               onChange={(e) => setDraft({ ...draft, sheetsWebhookSecret: e.target.value })}
               placeholder="Optional shared secret (matches WARPBAY_SECRET Script Property)"
-              className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-1.5 font-mono text-xs text-ink outline-none focus:border-accent"
+              className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-1.5 font-mono text-xs text-ink focus:border-accent"
             />
             <p className="text-[11px] text-ink-dim">
               Paste <code className="font-mono text-ink-muted">scripts/google_sheets_webhook.gs</code> into

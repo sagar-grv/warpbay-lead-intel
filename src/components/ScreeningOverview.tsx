@@ -176,10 +176,10 @@ export function ScreeningOverview({
     <div className="space-y-5 animate-float-in">
       {/* 2-Column Overview Cards */}
       <div className="grid gap-4 lg:grid-cols-12">
-        <section className="wb-card flex flex-col justify-between rounded-2xl p-6 lg:col-span-8">
+        <section className="wb-card animate-float-in stagger-1 flex flex-col justify-between rounded-2xl p-6 lg:col-span-8">
           <div className="flex flex-col items-start gap-7 sm:flex-row sm:items-center">
             <div className="relative h-36 w-36 shrink-0">
-              <svg viewBox="0 0 140 140" className="h-full w-full -rotate-90">
+              <svg viewBox="0 0 140 140" className="h-full w-full -rotate-90" aria-hidden="true">
                 <circle
                   cx="70"
                   cy="70"
@@ -207,6 +207,7 @@ export function ScreeningOverview({
                         strokeDasharray={`${dashLen} ${circumference}`}
                         strokeDashoffset={dashOffset}
                         strokeLinecap="butt"
+                        className="wb-donut-seg"
                       />
                     );
                   })}
@@ -286,12 +287,12 @@ export function ScreeningOverview({
           </div>
         </section>
 
-        <section className="wb-card flex flex-col justify-between rounded-2xl p-6 lg:col-span-4">
+        <section className="wb-card animate-float-in stagger-2 flex flex-col justify-between rounded-2xl p-6 lg:col-span-4">
           <div>
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-ink">Processing capacity</h2>
               <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                <span className="wb-pulse-dot h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
                 Available
               </span>
             </div>
@@ -314,9 +315,9 @@ export function ScreeningOverview({
                 </div>
                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
                   <div
-                    className="h-full rounded-full bg-accent-strong"
+                    className="h-full w-full origin-left rounded-full bg-accent-strong transition-transform duration-300 ease-out"
                     style={{
-                      width: `${Math.min(100, Math.round((totals.dailyUsed / DAILY_LIMIT) * 100))}%`,
+                      transform: `scaleX(${Math.min(1, totals.dailyUsed / DAILY_LIMIT)})`,
                     }}
                   />
                 </div>
@@ -332,9 +333,9 @@ export function ScreeningOverview({
                 </div>
                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
                   <div
-                    className="h-full rounded-full bg-accent-strong"
+                    className="h-full w-full origin-left rounded-full bg-accent-strong transition-transform duration-300 ease-out"
                     style={{
-                      width: `${Math.min(100, Math.round((totals.monthlyUsed / MONTHLY_LIMIT) * 100))}%`,
+                      transform: `scaleX(${Math.min(1, totals.monthlyUsed / MONTHLY_LIMIT)})`,
                     }}
                   />
                 </div>
@@ -343,14 +344,14 @@ export function ScreeningOverview({
           </div>
 
           <div className="mt-4 flex items-center gap-1.5 text-[11px] text-ink-dim">
-            <Info className="h-3.5 w-3.5 shrink-0" />
+            <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>Free-tier quota resets daily at 00:00 UTC.</span>
           </div>
         </section>
       </div>
 
       {/* Job Queue Table Card */}
-      <section className="wb-card overflow-hidden rounded-2xl">
+      <section className="wb-card animate-float-in stagger-3 overflow-hidden rounded-2xl">
         <div className="flex flex-wrap items-start justify-between gap-3 px-6 pb-4 pt-5">
           <div>
             <h2 className="text-lg font-semibold text-ink">Job queue</h2>
@@ -367,19 +368,23 @@ export function ScreeningOverview({
         <div className="flex flex-wrap items-center justify-between gap-3 px-6 pb-4">
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="relative w-64">
-              <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-ink-dim" />
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-ink-dim" aria-hidden="true" />
               <input
                 type="text"
+                name="jobSearch"
+                aria-label="Search screening jobs"
+                autoComplete="off"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search jobs on this page"
-                className="w-full rounded-lg border border-border bg-surface-elevated py-2 pl-9 pr-3 text-xs text-ink placeholder:text-ink-dim outline-none focus:border-accent"
+                placeholder="Search jobs on this page…"
+                className="w-full rounded-lg border border-border bg-surface-elevated py-2 pl-9 pr-3 text-xs text-ink placeholder:text-ink-dim focus:border-accent"
               />
             </div>
             <select
+              aria-label="Filter jobs by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs text-ink outline-none focus:border-accent"
+              className="rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs text-ink focus:border-accent"
             >
               <option value="all">All statuses</option>
               <option value="complete">Complete</option>
@@ -534,8 +539,10 @@ export function ScreeningOverview({
                         </div>
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
                           <div
-                            className="h-full rounded-full bg-accent-strong transition-all duration-300"
-                            style={{ width: `${pct}%` }}
+                            className={`h-full w-full origin-left rounded-full bg-accent-strong transition-transform duration-300 ease-out ${
+                              b.status === "running" ? "wb-progress-shimmer" : ""
+                            }`}
+                            style={{ transform: `scaleX(${pct / 100})` }}
                           />
                         </div>
                       </td>
@@ -576,12 +583,12 @@ export function ScreeningOverview({
                                 return next;
                               });
                             }}
-                            className="rounded-md p-1.5 text-ink-dim opacity-0 transition hover:bg-rose-500/15 hover:text-rose-400 group-hover:opacity-100"
-                            aria-label="Delete job"
+                            className="rounded-md p-1.5 text-ink-dim opacity-0 transition-opacity hover:bg-rose-500/15 hover:text-rose-400 group-hover:opacity-100 focus-visible:opacity-100"
+                            aria-label={`Delete ${b.name}`}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
-                          <ChevronRight className="h-4 w-4 text-ink-dim transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
+                          <ChevronRight className="h-4 w-4 text-ink-dim transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-ink" aria-hidden="true" />
                         </div>
                       </td>
                     </tr>

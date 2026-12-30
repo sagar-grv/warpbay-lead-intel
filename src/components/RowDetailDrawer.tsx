@@ -47,6 +47,15 @@ export function RowDetailDrawer({ row, rank, onClose, onUpdateRow }: RowDetailDr
     setSavedTick(false);
   }, [row]);
 
+  useEffect(() => {
+    if (!row) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [row, onClose]);
+
   if (!row) return null;
 
   const scoreTone =
@@ -73,8 +82,16 @@ export function RowDetailDrawer({ row, rank, onClose, onUpdateRow }: RowDetailDr
   }
 
   return (
-    <div className="animate-fade-in fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-[3px]">
-      <div className="glass-panel animate-drawer-in flex h-full w-full max-w-lg flex-col border-l border-white/15 shadow-2xl">
+    <div
+      className="animate-fade-in fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-[3px]"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Lead details for ${row.companyOrEventName}`}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="glass-panel animate-drawer-in flex h-full w-full max-w-lg flex-col border-l border-border shadow-2xl">
         <div className="flex items-start justify-between border-b border-border-subtle p-5">
           <div className="min-w-0 pr-3">
             <div className="mb-1.5 flex items-center gap-2">
@@ -103,10 +120,12 @@ export function RowDetailDrawer({ row, rank, onClose, onUpdateRow }: RowDetailDr
             </a>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-ink-muted transition hover:bg-surface-elevated hover:text-ink"
+            aria-label="Close lead details"
+            className="btn-tactile rounded-lg p-1.5 text-ink-muted hover:bg-surface-elevated hover:text-ink"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -148,7 +167,7 @@ export function RowDetailDrawer({ row, rank, onClose, onUpdateRow }: RowDetailDr
                   type="text"
                   value={draftType}
                   onChange={(e) => setDraftType(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-ink outline-none focus:border-accent"
+                  className="mt-1 w-full rounded-md border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-ink focus:border-accent"
                 />
               </div>
               <div>
@@ -159,7 +178,7 @@ export function RowDetailDrawer({ row, rank, onClose, onUpdateRow }: RowDetailDr
                   max={100}
                   value={draftScore}
                   onChange={(e) => setDraftScore(Number(e.target.value))}
-                  className="mt-1 w-full rounded-md border border-border bg-surface-elevated px-2.5 py-1.5 font-mono text-xs text-ink outline-none focus:border-accent"
+                  className="mt-1 w-full rounded-md border border-border bg-surface-elevated px-2.5 py-1.5 font-mono text-xs text-ink focus:border-accent"
                 />
               </div>
             </div>
@@ -189,9 +208,9 @@ export function RowDetailDrawer({ row, rank, onClose, onUpdateRow }: RowDetailDr
                 <button
                   type="button"
                   onClick={handleSaveEdits}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent-strong px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-400"
+                  className="wb-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
                 >
-                  <Save className="h-3.5 w-3.5" />
+                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
                   {savedTick ? "Saved!" : "Save Changes"}
                 </button>
               </div>

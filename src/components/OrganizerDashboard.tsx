@@ -770,8 +770,8 @@ export function OrganizerDashboard() {
         {/* Sidebar Footer */}
         <div className="space-y-3 border-t border-border-subtle pt-3">
           <div className="flex items-center gap-2 px-2 text-[11px] text-ink-dim">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400/80" />
+            <span className="wb-pulse-dot h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400/80" aria-hidden="true" />
             <span>$0 Free Stack</span>
           </div>
           <div className="flex items-center gap-2.5 rounded-lg px-2 py-1.5">
@@ -791,16 +791,19 @@ export function OrganizerDashboard() {
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Breadcrumb Bar */}
-        <header className="sticky top-0 z-30 flex h-[54px] items-center justify-between border-b border-border-subtle bg-canvas/90 px-5 backdrop-blur-md">
+        <header className="wb-chrome sticky top-0 z-30 flex h-[54px] items-center justify-between border-b border-border-subtle px-5">
           <div className="flex items-center gap-2 text-xs">
             <span className="text-ink-dim">Lead intelligence</span>
-            <ChevronRight className="h-3.5 w-3.5 text-ink-dim" />
+            <ChevronRight className="h-3.5 w-3.5 text-ink-dim" aria-hidden="true" />
             <span className="font-medium text-ink">
               {nav === "jobs" ? "Screening jobs" : "Lead directory"}
             </span>
             {isRunning && (
-              <span className="ml-2 inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/15 px-2.5 py-0.5 font-mono text-[10px] text-violet-300">
-                <Loader2 className="h-3 w-3 animate-spin" />
+              <span
+                aria-live="polite"
+                className="animate-fade-in ml-2 inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/15 px-2.5 py-0.5 font-mono text-[10px] text-violet-300"
+              >
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                 {currentChunkLabel} ({effectivePct}%)
                 {speedStats.rate > 0 && ` · ${speedStats.rate}/s · ETA ~${speedStats.etaSec}s`}
               </span>
@@ -845,11 +848,15 @@ export function OrganizerDashboard() {
           </div>
         </header>
 
-        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-5 py-6 sm:px-7">
+        <main id="main-content" className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-5 py-6 sm:px-7">
           {apiNotice && (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+            <div
+              role="status"
+              aria-live="polite"
+              className="animate-float-in flex items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200"
+            >
               <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
                 <span>{apiNotice}</span>
               </div>
               <button
@@ -954,20 +961,24 @@ export function OrganizerDashboard() {
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-5 py-3.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="relative w-56">
-                      <Search className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-ink-dim" />
+                      <Search className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-ink-dim" aria-hidden="true" />
                       <input
                         type="text"
+                        name="leadSearch"
+                        aria-label="Search leads"
+                        autoComplete="off"
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        placeholder="Search company, email, city..."
-                        className="w-full rounded-lg border border-border bg-surface-elevated py-1.5 pl-8 pr-3 text-xs text-ink outline-none focus:border-accent"
+                        placeholder="Search company, email, city…"
+                        className="w-full rounded-lg border border-border bg-surface-elevated py-1.5 pl-8 pr-3 text-xs text-ink placeholder:text-ink-dim focus:border-accent"
                       />
                     </div>
 
                     <select
+                      aria-label="Filter leads by tier"
                       value={filterTier}
                       onChange={(e) => setFilterTier(e.target.value as FilterTier)}
-                      className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-ink outline-none focus:border-accent"
+                      className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-ink focus:border-accent"
                     >
                       <option value="all">All ({metrics.total})</option>
                       <option value="organizers">Confirmed 70+ ({metrics.organizers})</option>
@@ -980,12 +991,13 @@ export function OrganizerDashboard() {
 
                     {batches.length > 1 && (
                       <select
+                        aria-label="Select screening batch"
                         value={activeBatchId || ""}
                         onChange={(e) => {
                           setActiveBatchId(e.target.value);
                           setSelectedRowIds(new Set());
                         }}
-                        className="max-w-[200px] rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-ink outline-none focus:border-accent"
+                        className="max-w-[200px] rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-ink focus:border-accent"
                       >
                         {batches.map((b) => (
                           <option key={b.id} value={b.id}>
@@ -1119,8 +1131,8 @@ export function OrganizerDashboard() {
                   <div className="border-b border-border-subtle px-5 py-2.5">
                     <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
                       <div
-                        className="h-full rounded-full bg-accent-strong transition-all duration-300"
-                        style={{ width: `${effectivePct}%` }}
+                        className="wb-progress-shimmer h-full w-full origin-left rounded-full bg-accent-strong transition-transform duration-300 ease-out"
+                        style={{ transform: `scaleX(${effectivePct / 100})` }}
                       />
                     </div>
                   </div>
@@ -1302,8 +1314,8 @@ export function OrganizerDashboard() {
                                 </span>
                                 <div className="h-1 w-12 overflow-hidden rounded-full bg-surface-elevated">
                                   <div
-                                    className={`h-full rounded-full ${scoreBarClass(row.score)}`}
-                                    style={{ width: `${Math.max(4, row.score)}%` }}
+                                    className={`h-full w-full origin-left rounded-full ${scoreBarClass(row.score)}`}
+                                    style={{ transform: `scaleX(${Math.max(0.04, row.score / 100)})` }}
                                   />
                                 </div>
                               </div>
@@ -1329,7 +1341,8 @@ export function OrganizerDashboard() {
                                   <button
                                     type="button"
                                     onClick={(e) => void handleCopyRowEmails(e, row)}
-                                    className="shrink-0 rounded p-1 text-ink-dim opacity-0 transition hover:bg-surface-elevated hover:text-ink group-hover:opacity-100"
+                                    className="shrink-0 rounded p-1 text-ink-dim opacity-0 transition-opacity hover:bg-surface-elevated hover:text-ink group-hover:opacity-100 focus-visible:opacity-100"
+                                    aria-label={`Copy emails for ${row.companyOrEventName}`}
                                     title="Copy emails"
                                   >
                                     {copiedEmailRowId === row.id ? (
@@ -1389,7 +1402,8 @@ export function OrganizerDashboard() {
                                     e.stopPropagation();
                                     handleDeleteSelectedRows([row.id]);
                                   }}
-                                  className="ml-auto shrink-0 rounded p-1 text-ink-dim opacity-0 transition hover:bg-rose-500/15 hover:text-rose-400 group-hover:opacity-100"
+                                  className="ml-auto shrink-0 rounded p-1 text-ink-dim opacity-0 transition-opacity hover:bg-rose-500/15 hover:text-rose-400 group-hover:opacity-100 focus-visible:opacity-100"
+                                  aria-label={`Delete ${row.companyOrEventName}`}
                                   title="Delete row"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />

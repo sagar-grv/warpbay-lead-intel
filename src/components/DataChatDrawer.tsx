@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader2, Send, Sparkles, X } from "lucide-react";
 import { AnalyzedRow, LLMConfig } from "@/lib/types";
 
@@ -28,6 +28,15 @@ export function DataChatDrawer({ open, onClose, rows, llmConfig }: DataChatDrawe
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -88,28 +97,37 @@ export function DataChatDrawer({ open, onClose, rows, llmConfig }: DataChatDrawe
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[3px] animate-fade-in">
-      <div className="glass-panel flex h-full w-full max-w-md flex-col border-l border-white/15 shadow-2xl animate-drawer-in">
-        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+    <div
+      className="animate-fade-in fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-[3px]"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Ask Your Data AI Assistant"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="glass-panel animate-drawer-in flex h-full w-full max-w-md flex-col border-l border-border shadow-2xl">
+        <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-sky-400/30 bg-gradient-to-br from-sky-400/20 to-emerald-400/15 text-sky-300">
-              <Sparkles className="h-4 w-4" />
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-violet-500/30 bg-violet-500/15 text-accent">
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
               <h3 className="text-sm font-semibold tracking-tight text-ink">
                 Ask Your Data
               </h3>
-              <p className="font-mono text-[10px] tracking-wide text-ink-dim">
+              <p className="font-mono text-[10px] tracking-wide text-ink-dim tabular-nums">
                 AI · {rows.length} rows indexed
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="btn-tactile rounded-lg p-1.5 text-ink-muted hover:bg-white/10 hover:text-ink"
+            className="btn-tactile rounded-lg p-1.5 text-ink-muted hover:bg-surface-elevated hover:text-ink"
             aria-label="Close data chat"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -126,10 +144,10 @@ export function DataChatDrawer({ open, onClose, rows, llmConfig }: DataChatDrawe
                     key={s}
                     type="button"
                     onClick={() => void ask(s)}
-                    className="btn-tactile flex w-full items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-left text-xs text-ink transition hover:border-sky-400/40 hover:bg-sky-400/10"
+                    className="btn-tactile flex w-full items-center justify-between gap-2 rounded-xl border border-border-subtle bg-canvas/55 px-3.5 py-2.5 text-left text-xs text-ink hover:border-violet-500/40 hover:bg-violet-500/10"
                   >
                     <span>{s}</span>
-                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-sky-300/80" />
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
                   </button>
                 ))}
               </div>
@@ -138,10 +156,10 @@ export function DataChatDrawer({ open, onClose, rows, llmConfig }: DataChatDrawe
             messages.map((m, idx) => (
               <div
                 key={idx}
-                className={`rounded-2xl px-3.5 py-2.5 leading-relaxed ${
+                className={`animate-float-in rounded-2xl px-3.5 py-2.5 leading-relaxed ${
                   m.role === "user"
-                    ? "ml-8 border border-sky-400/30 bg-sky-500/15 text-ink"
-                    : "mr-4 border border-white/10 bg-white/[0.05] text-ink-muted"
+                    ? "ml-8 border border-violet-500/30 bg-violet-500/15 text-ink"
+                    : "mr-4 border border-border-subtle bg-surface-elevated/70 text-ink-muted"
                 }`}
               >
                 <div className="whitespace-pre-wrap">{m.text}</div>
@@ -154,9 +172,12 @@ export function DataChatDrawer({ open, onClose, rows, llmConfig }: DataChatDrawe
             ))
           )}
           {loading && (
-            <div className="mr-8 flex items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-ink-muted">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
-              Analyzing your rows...
+            <div
+              aria-live="polite"
+              className="animate-fade-in mr-8 flex items-center gap-2 rounded-2xl border border-border-subtle bg-surface-elevated/60 px-3.5 py-2.5 text-ink-muted"
+            >
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+              Analyzing your rows…
             </div>
           )}
         </div>
@@ -166,23 +187,26 @@ export function DataChatDrawer({ open, onClose, rows, llmConfig }: DataChatDrawe
             e.preventDefault();
             void ask(input);
           }}
-          className="border-t border-white/10 p-3.5"
+          className="border-t border-border-subtle p-3.5"
         >
-          <div className="flex items-center gap-2 rounded-xl border border-white/15 bg-black/30 px-3 py-1.5 focus-within:border-sky-400/60">
+          <div className="flex items-center gap-2 rounded-xl border border-border bg-canvas/70 px-3 py-1.5 transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-violet-500/30">
             <input
               type="text"
+              name="chatQuestion"
+              aria-label="Ask about your leads"
+              autoComplete="off"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask about scores, emails, cities..."
-              className="flex-1 bg-transparent py-1 text-xs text-ink placeholder:text-ink-dim outline-none"
+              placeholder="Ask about scores, emails, cities…"
+              className="flex-1 bg-transparent py-1 text-xs text-ink placeholder:text-ink-dim focus-visible:shadow-none"
             />
             <button
               type="submit"
               disabled={!input.trim() || loading}
-              className="btn-tactile flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500 text-white transition hover:bg-sky-400 disabled:opacity-40"
+              className="wb-btn-primary flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-40"
               aria-label="Send question"
             >
-              <Send className="h-3.5 w-3.5" />
+              <Send className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
         </form>

@@ -3,7 +3,11 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: light;
+
+  /* Exact design-engineering motion curves */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
   /* WarpBay Light Theme */
@@ -15,32 +19,54 @@
   --wb-border-subtle: #eceaf4;
   --wb-ink: #171525;
   --wb-ink-muted: #5a5670;
-  --wb-ink-dim: #817d96;
-  --wb-violet: #8b5cf6;
-  --wb-violet-strong: #7c3aed;
+  --wb-ink-dim: #736f88;
+  --wb-violet: #7c3aed;
+  --wb-violet-strong: #6d28d9;
   --wb-selected: #ebe4fb;
+  --wb-highlight: rgba(255, 255, 255, 0.85);
+  --wb-glow: rgba(124, 58, 237, 0.06);
 }
 
 .dark {
-  /* WarpBay Obsidian & Violet (faithful to reference) */
-  --wb-sidebar: #0e0d14;
+  color-scheme: dark;
+
+  /* WarpBay Obsidian & Violet */
+  --wb-sidebar: #0d0c13;
   --wb-canvas: #111018;
-  --wb-surface: #191822;
-  --wb-elevated: #22202e;
-  --wb-border: #2a2938;
-  --wb-border-subtle: #21202e;
+  --wb-surface: #181721;
+  --wb-elevated: #211f2d;
+  --wb-border: #2c2a3a;
+  --wb-border-subtle: #22202f;
   --wb-ink: #f4f4f7;
-  --wb-ink-muted: #a19eb4;
-  --wb-ink-dim: #6f6c84;
+  --wb-ink-muted: #a6a3b8;
+  --wb-ink-dim: #7b7790;
   --wb-violet: #a855f7;
   --wb-violet-strong: #8b5cf6;
-  --wb-selected: #221c33;
+  --wb-selected: #231c36;
+  --wb-highlight: rgba(255, 255, 255, 0.055);
+  --wb-glow: rgba(139, 92, 246, 0.11);
 }
 
 @layer base {
-  html,
+  html {
+    background-color: var(--wb-canvas);
+    color: var(--wb-ink);
+    -webkit-tap-highlight-color: rgba(139, 92, 246, 0.22);
+    font-optical-sizing: auto;
+  }
+
+  @media (pointer: fine) {
+    html {
+      overscroll-behavior: none;
+    }
+  }
+
   body {
     background-color: var(--wb-canvas);
+    background-image:
+      radial-gradient(64rem 34rem at 18% -8%, var(--wb-glow), transparent 60%),
+      radial-gradient(48rem 28rem at 92% -10%, rgba(52, 211, 153, 0.045), transparent 62%);
+    background-repeat: no-repeat;
     color: var(--wb-ink);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     letter-spacing: -0.005em;
@@ -50,6 +76,36 @@
   h2,
   h3 {
     letter-spacing: -0.025em;
+    text-wrap: balance;
+  }
+
+  /* Native Windows dark-mode selects */
+  select {
+    background-color: var(--wb-elevated);
+    color: var(--wb-ink);
+  }
+
+  select option {
+    background-color: var(--wb-surface);
+    color: var(--wb-ink);
+  }
+
+  button,
+  a,
+  select,
+  input[type="checkbox"],
+  input[type="radio"] {
+    touch-action: manipulation;
+  }
+
+  /* Accessible focus-visible indicator everywhere */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--wb-canvas), 0 0 0 4px rgba(168, 85, 247, 0.65);
   }
 
   * {
@@ -72,43 +128,76 @@
   }
 
   *::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(139, 92, 246, 0.4);
+    background-color: rgba(139, 92, 246, 0.42);
   }
 }
 
-/* Crisp WarpBay surface primitives */
+/* Crisp WarpBay surface primitives with light-catching top edge */
 .wb-card {
   background-color: var(--wb-surface);
   border: 1px solid var(--wb-border);
-  box-shadow: 0 12px 30px -20px rgba(0, 0, 0, 0.45);
-  transition: border-color 160ms ease-out, transform 180ms var(--ease-out);
+  box-shadow:
+    inset 0 1px 0 0 var(--wb-highlight),
+    0 14px 32px -22px rgba(0, 0, 0, 0.55);
+  transition: border-color 180ms ease-out, transform 200ms var(--ease-out), box-shadow 200ms ease-out;
 }
 
 .glass-card {
   background-color: var(--wb-surface);
   border: 1px solid var(--wb-border);
-  box-shadow: 0 12px 30px -20px rgba(0, 0, 0, 0.45);
+  box-shadow:
+    inset 0 1px 0 0 var(--wb-highlight),
+    0 12px 30px -20px rgba(0, 0, 0, 0.48);
 }
 
 .glass-panel {
   background-color: var(--wb-surface);
   border-color: var(--wb-border);
-  box-shadow: -20px 0 60px -20px rgba(0, 0, 0, 0.65);
+  box-shadow:
+    inset 0 1px 0 0 var(--wb-highlight),
+    -24px 0 64px -20px rgba(0, 0, 0, 0.65);
+  overscroll-behavior: contain;
+}
+
+.wb-chrome {
+  background-color: color-mix(in srgb, var(--wb-canvas) 82%, transparent);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
 }
 
 .wb-btn-primary {
-  background-color: var(--wb-violet-strong);
+  background: linear-gradient(180deg, #9333ea 0%, var(--wb-violet-strong) 100%);
   color: #ffffff;
-  box-shadow: 0 6px 18px -6px rgba(139, 92, 246, 0.55);
-  transition: background-color 160ms ease-out, transform 130ms var(--ease-out), opacity 140ms ease-out;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 6px 18px -6px rgba(139, 92, 246, 0.6);
+  transition:
+    background-color 160ms ease-out,
+    filter 160ms ease-out,
+    transform 120ms var(--ease-out),
+    opacity 140ms ease-out;
 }
 
-.wb-btn-primary:hover:not(:disabled) {
-  background-color: #9333ea;
+@media (hover: hover) and (pointer: fine) {
+  .wb-btn-primary:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+  .wb-card-interactive:hover {
+    border-color: color-mix(in srgb, var(--wb-violet) 40%, var(--wb-border));
+    transform: translateY(-1px);
+  }
+  .glass-lift:hover {
+    transform: translateY(-1px);
+  }
 }
 
 .btn-tactile {
-  transition: transform 130ms var(--ease-out), opacity 140ms ease-out, background-color 150ms ease-out, border-color 150ms ease-out;
+  transition:
+    transform 120ms var(--ease-out),
+    opacity 140ms ease-out,
+    background-color 150ms ease-out,
+    border-color 150ms ease-out,
+    color 150ms ease-out;
 }
 
 .btn-tactile:active:not(:disabled),
@@ -116,13 +205,49 @@
   transform: scale(0.97);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .glass-lift:hover {
-    transform: translateY(-1px);
+/* Smooth GPU-only progress shimmer for active screening runs */
+.wb-progress-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.wb-progress-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 100%
+  );
+  animation: progress-sweep 1.8s linear infinite;
+}
+
+@keyframes progress-sweep {
+  to {
+    transform: translateX(100%);
   }
 }
 
-/* Smooth transitions */
+/* Subtle pulsing status beacon for live activity */
+.wb-pulse-dot {
+  animation: beacon-pulse 2.2s ease-in-out infinite;
+}
+
+@keyframes beacon-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+/* Entrance animations (transform + opacity only, never scale(0)) */
 @keyframes float-in {
   from {
     opacity: 0;
@@ -145,7 +270,7 @@
 
 @keyframes drawer-in {
   from {
-    opacity: 0.75;
+    opacity: 0.7;
     transform: translateX(100%);
   }
   to {
@@ -157,16 +282,16 @@
 @keyframes modal-in {
   from {
     opacity: 0;
-    transform: scale(0.96);
+    transform: scale(0.96) translateY(6px);
   }
   to {
     opacity: 1;
-    transform: scale(1);
+    transform: scale(1) translateY(0);
   }
 }
 
 .animate-float-in {
-  animation: float-in 280ms var(--ease-out) both;
+  animation: float-in 260ms var(--ease-out) both;
 }
 
 .animate-fade-in {
@@ -181,6 +306,18 @@
   animation: modal-in 200ms var(--ease-out) both;
 }
 
+/* Short decorative stagger (40ms step) */
+.stagger-1 { animation-delay: 0ms; }
+.stagger-2 { animation-delay: 40ms; }
+.stagger-3 { animation-delay: 80ms; }
+.stagger-4 { animation-delay: 120ms; }
+.stagger-5 { animation-delay: 160ms; }
+
+/* Donut chart GPU-friendly opacity & stroke transition */
+.wb-donut-seg {
+  transition: stroke-dasharray 380ms var(--ease-out), stroke-dashoffset 380ms var(--ease-out), opacity 180ms ease;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
@@ -189,16 +326,35 @@
   box-shadow: 8px 0 18px -10px rgba(0, 0, 0, 0.55);
 }
 
+/* Honor reduced motion: gentler opacity fades, no movement or shimmer loops */
 @media (prefers-reduced-motion: reduce) {
   .animate-float-in,
   .animate-fade-in,
   .animate-drawer-in,
   .animate-modal-in {
     animation: fade-in 120ms ease both;
+    animation-delay: 0ms !important;
+  }
+  .wb-progress-shimmer::after,
+  .wb-pulse-dot {
+    animation: none !important;
+  }
+  .wb-donut-seg {
+    transition: opacity 150ms ease !important;
   }
   .btn-tactile:active:not(:disabled),
   .wb-btn-primary:active:not(:disabled),
+  .wb-card-interactive:hover,
   .glass-lift:hover {
     transform: none !important;
+  }
+}
+
+/* Honor reduced transparency: frostier solid chrome */
+@media (prefers-reduced-transparency: reduce) {
+  .wb-chrome {
+    background-color: var(--wb-canvas);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 }

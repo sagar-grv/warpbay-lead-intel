@@ -72,7 +72,7 @@ export function ScoreChart({ rows, onFilterSelect }: ScoreChartProps) {
     <section className="glass-card animate-float-in rounded-2xl px-4 py-3.5">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <BarChart3 className="h-3.5 w-3.5 text-sky-400" />
+          <BarChart3 className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
           <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
             Score Distribution
           </h3>
@@ -82,7 +82,7 @@ export function ScoreChart({ rows, onFilterSelect }: ScoreChartProps) {
             Avg <strong className="text-ink">{avgScore}</strong>
           </span>
           {quoteVerifiedCount > 0 && (
-            <span className="text-emerald-300">
+            <span className="text-emerald-400">
               {quoteVerifiedCount} quote-verified
             </span>
           )}
@@ -90,12 +90,12 @@ export function ScoreChart({ rows, onFilterSelect }: ScoreChartProps) {
       </div>
 
       <div className="grid gap-2 sm:grid-cols-5">
-        {buckets.map((b) => (
+        {buckets.map((b, idx) => (
           <button
             key={b.label}
             type="button"
             onClick={() => onFilterSelect?.(b.tier)}
-            className="btn-tactile group rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2 text-left hover:border-white/20 hover:bg-white/[0.06]"
+            className={`btn-tactile animate-float-in stagger-${idx + 1} group rounded-xl border border-border-subtle bg-canvas/45 px-3 py-2 text-left hover:border-border hover:bg-surface-elevated/80`}
           >
             <div className="flex items-baseline justify-between gap-2">
               <span className="font-mono text-[11px] font-semibold text-ink tabular-nums">
@@ -105,10 +105,10 @@ export function ScoreChart({ rows, onFilterSelect }: ScoreChartProps) {
                 {b.count}
               </span>
             </div>
-            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-black/40">
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
               <div
-                className={`h-full rounded-full bg-gradient-to-r ${b.bar} transition-transform duration-300 origin-left`}
-                style={{ width: `${b.widthPct}%` }}
+                className={`h-full w-full origin-left rounded-full bg-gradient-to-r ${b.bar} transition-transform duration-300 ease-out`}
+                style={{ transform: `scaleX(${b.widthPct / 100})` }}
               />
             </div>
             <div className="mt-1 flex items-center justify-between text-[10px] text-ink-dim">

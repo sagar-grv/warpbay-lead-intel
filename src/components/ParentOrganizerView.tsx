@@ -89,15 +89,16 @@ export function ParentOrganizerView({ items, onSelectRow }: ParentOrganizerViewP
             <button
               type="button"
               onClick={() => toggle(g.key)}
-              className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-surface-elevated/60"
+              aria-expanded={isOpen}
+              className="btn-tactile flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 text-left hover:bg-surface-elevated/60"
             >
               <div className="flex min-w-0 items-center gap-2.5">
                 {isOpen ? (
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-dim" />
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-dim" aria-hidden="true" />
                 ) : (
-                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-dim" />
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-dim" aria-hidden="true" />
                 )}
-                <Building2 className="h-4 w-4 shrink-0 text-accent" />
+                <Building2 className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
                 <span className="truncate text-sm font-semibold text-ink">{g.name}</span>
                 <span
                   className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
@@ -137,12 +138,20 @@ export function ParentOrganizerView({ items, onSelectRow }: ParentOrganizerViewP
             </button>
 
             {isOpen && (
-              <div className="divide-y divide-border-subtle/60 border-t border-border-subtle/60 bg-canvas/40">
+              <div className="animate-fade-in divide-y divide-border-subtle/60 border-t border-border-subtle/60 bg-canvas/40">
                 {g.rows.map(({ row, rank }) => (
                   <div
                     key={row.id}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => onSelectRow(row, rank)}
-                    className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-10 py-2.5 text-xs transition hover:bg-surface-elevated/50"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelectRow(row, rank);
+                      }
+                    }}
+                    className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-10 py-2.5 text-xs transition-colors hover:bg-surface-elevated/50"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
                       <span className="w-7 font-mono text-[11px] text-ink-dim tabular-nums">
