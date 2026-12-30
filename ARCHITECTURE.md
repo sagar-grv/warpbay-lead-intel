@@ -48,7 +48,7 @@ flowchart LR
 - Separates HQ location (`hqCity`, `hqState`, `hqCountry`, `hqAddress`) from event venue (`eventCity`, `eventState`, `eventCountry`, `venueName`), prefers local Indian subsidiary entities/HQ over global parent `PLC`/`GmbH` entities, and never defaults country to India.
 - `scripts/fetch_one.py` and `scripts/bulk_scrape.py` remain isolated Python helpers for local high-volume pre-filtering (`curl_cffi`); Vercel gracefully skips `fetch_one.py`.
 
-### 4b. Shared Finalizer, 20-Type Taxonomy & Score Calibration (`src/lib/classifier.ts`)
+### 4b. Shared Finalizer, 21-Type Taxonomy & Score Calibration (`src/lib/classifier.ts`)
 - Both LLM (`mergeLLMResult`) and Heuristic (`classifyHeuristic`) paths pass through one shared **`finalizeClassifiedRow()`** step enforcing:
   - Bare-domain / nav-polluted organizer rejection, honorific/initial stripping, and `state === country` clearing.
   - Utility email & `.gov`/`.nic` directory re-check against the final resolved organizer name.
@@ -61,3 +61,11 @@ flowchart LR
 ### 5. UI Responsiveness & Fault Tolerance
 - `useDeferredValue(search)` + `100`-row pagination keep `Lead directory` responsive at 10,000+ rows while bulk select/export still target the full filtered set.
 - `src/app/error.tsx` and `src/app/global-error.tsx` preserve local IndexedDB data during unexpected UI crashes.
+
+## Deep-Dive Documentation
+- [**docs/FRONTEND.md**](./docs/FRONTEND.md) — Component hierarchy, design tokens, CSS motion system, and accessibility
+- [**docs/BACKEND.md**](./docs/BACKEND.md) — Scraping pipeline, LLM router, cooldowns, and shared finalizer
+- [**docs/API_REFERENCE.md**](./docs/API_REFERENCE.md) — Exact REST contracts for all 8 `/api/*` endpoints
+- [**docs/DATA_SCHEMA.md**](./docs/DATA_SCHEMA.md) — Data models, **21 canonical types**, score caps, and export schemas
+- [**SECURITY.md**](./SECURITY.md) — Threat model, SSRF/DNS defense, and `$0` trade-offs
+- [**CONTRIBUTING.md**](./CONTRIBUTING.md) — Setup, workflow, verification gates, and engineering guardrails
