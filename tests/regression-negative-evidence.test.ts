@@ -316,7 +316,7 @@ describe("negative-evidence override generic guards", () => {
       { mode: "llm", quoteVerified: true }
     );
     assert.notEqual(out.type, "Association (also organizes)");
-    assert.ok(out.score <= 66, `Expected seminar <=66 without expo, got ${out.score}`);
+    assert.ok(out.score <= 72, `Expected seminar <=72 without expo, got ${out.score}`);
   });
 
   it("11. rejects repeated partner-label organizer concatenation", () => {

@@ -932,8 +932,13 @@ export function cleanLegalEntityName(raw: string): string {
     "$1"
   );
 
-  // Strip leading prepositions (e.g. "At Alpha Trade Fair Pvt. Ltd" -> "Alpha Trade Fair Pvt. Ltd")
-  cleaned = cleaned.replace(/^(?:at|by|from|for|to|of|with|in|on|via)\s+(?=[A-Z])/i, "").trim();
+  // Strip leading navigation/imperative/sentence prefixes (Explore, Discover, At, Our Businesses, Our Companies)
+  const navImperativeRe = /^(?:(?:explore|discover|our\s+businesses|our\s+companies)\s+)+/i;
+  const hadNavImperative = navImperativeRe.test(cleaned);
+  cleaned = cleaned
+    .replace(navImperativeRe, "")
+    .replace(/^(?:at|by|from|for|to|of|with|in|on|via)\s+(?=[A-Z])/i, "")
+    .trim();
 
   // Strip repeated short tagline phrases ending in periods before a legal entity
   // (e.g. "Exhibitions. Connections. Opportunities. Alpha Expos Pvt. Ltd." -> "Alpha Expos Pvt. Ltd.")
@@ -968,7 +973,37 @@ export function cleanLegalEntityName(raw: string): string {
     .replace(/(?<!\b(?:Pvt|Ltd|Inc|Co|Corp|No))\.+$/i, "")
     .trim();
 
+  // Strip leading country prefix concatenated before a clean entity (e.g. "Germany Alpha Services GmbH" -> "Alpha Services GmbH")
+  // Preserve genuine institutional/expo/venue names starting with a country (e.g. "India Exposition Mart Limited").
+  const COUNTRY_ENTITY_KEEP_RE =
+    /^(?:Germany|Singapore|India|Malaysia|Dubai|UAE|France|Netherlands|Australia|Japan|UK|USA)\s+(?:Exposition|Exhibition|Exhibitions|Trade|International|Tourism|Chamber|Council|Federation|Association|Institute|Foundation|World|Board|Authority|Ministry|Department|Mart|Centre|Center|Fair|Fairs|Expo|Expos|National|Global|Royal|Central|Federal|State)\b/i;
+  if (!COUNTRY_ENTITY_KEEP_RE.test(cleaned)) {
+    cleaned = cleaned.replace(
+      /^(?:Germany|Singapore|India|Malaysia|Dubai|UAE|France|Netherlands|Australia|Japan|UK|USA)\s+(?=[A-Z][A-Za-z0-9&.'-]{2,})/i,
+      ""
+    ).trim();
+  }
+
   if (!cleaned || cleaned.length < 2 || cleaned.length > 90) return "";
+  // Reject registrar entities, tagline fragments, and long client/partner concatenations (>8 words or >80 chars unless legal/assoc/govt entity)
+  if (/\b(?:godaddy|sedo|afternic|hugedomains|namecheap|porkbun|dynadot|bodis|dan\.com|domain\s+broker)\b/i.test(cleaned)) {
+    return "";
+  }
+  if (/^(?:trusted|leading|premier|global|india['’]?s\s+leading)\s+(?:name|brand|leader|partner|organizer|organiser|platform)\b/i.test(cleaned)) {
+    return "";
+  }
+  const hasEntitySuffix = /\b(?:pvt\.?\s*ltd\.?|private\s+limited|ltd\.?|limited|llp|inc\.?|llc|gmbh|plc|association|society|federation|chamber|council|ministry|department|foundation|institute)\b/i.test(cleaned);
+  // If a nav-imperative prefix (Explore/Discover/Our Businesses/Our Companies) was stripped, reject generic non-entity remainders
+  if (
+    hadNavImperative &&
+    !hasEntitySuffix &&
+    /\b(?:division|divisions|business|businesses|companies|group|services|solutions|team|portfolio|overview|products|industries|sectors)$/i.test(cleaned)
+  ) {
+    return "";
+  }
+  if ((cleaned.split(/\s+/).length > 8 || cleaned.length > 80) && !hasEntitySuffix) {
+    return "";
+  }
   // Reject names shorter than 4 chars unless uppercase acronym (2-4 chars handled in finalizer with expansion check)
   if (cleaned.length < 4 && !/^[A-Z]{2,3}$/.test(cleaned)) return "";
   // Reject single lowercase fragment words or clipped lowercase starts
