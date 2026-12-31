@@ -22,6 +22,7 @@ function resolveCandidate(basePath) {
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === "next/server") return nextResolve("next/server.js", context);
     if (specifier.startsWith("@/")) {
       const resolved = resolveCandidate(path.join(rootDir, "src", specifier.slice(2)));
       if (resolved) return { url: resolved, shortCircuit: true };

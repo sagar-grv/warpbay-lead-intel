@@ -2,10 +2,6 @@ import crypto from "node:crypto";
 import type { NextRequest } from "next/server";
 
 export const REVIEWER_COOKIE_NAME = "wb_reviewer";
-export const QUOTA_COOKIE_NAME = "wb_quota";
-export const DAILY_QUOTA_LIMIT = 2000;
-export const MONTHLY_QUOTA_LIMIT = 20000;
-
 const EPHEMERAL_DEV_SECRET = crypto.randomBytes(32).toString("hex");
 
 function getSigningSecret(): string | null {
@@ -93,7 +89,7 @@ export function isReviewerUnlocked(req: NextRequest): boolean {
  * Determines whether server-side LLM env keys may be used for this request.
  * - If WARPBAY_REVIEWER_PASSCODE is set, a valid HMAC-signed reviewer cookie is required.
  * - If no passcode is configured, server keys are open (still guarded by Origin CSRF checks,
- *   per-IP sliding-window burst limits, and signed daily/monthly quota cookies).
+ *   per-IP sliding-window burst limits).
  */
 export function canUseServerLlmKeys(req: NextRequest): boolean {
   if (!isAuthConfigured()) return true;
@@ -194,94 +190,4 @@ export function checkSlidingWindowRateLimit(
   }
 
   return { ok: true, remaining: Math.max(0, maxRequests - existing.length), retryAfterSec: 0 };
-}
-
-export interface QuotaState {
-  d: string;
-  dc: number;
-  m: string;
-  mc: number;
-}
-
-export function evaluateSignedQuota(
-  rawToken: string | undefined,
-  amount: number,
-  options: {
-    now?: Date;
-    dailyLimit?: number;
-    monthlyLimit?: number;
-    secret?: string | null;
-  } = {}
-): {
-  ok: boolean;
-  tampered: boolean;
-  nextToken: string | null;
-  dailyUsed: number;
-  monthlyUsed: number;
-  retryReason?: string;
-} {
-  const now = options.now ?? new Date();
-  const dailyLimit = options.dailyLimit ?? DAILY_QUOTA_LIMIT;
-  const monthlyLimit = options.monthlyLimit ?? MONTHLY_QUOTA_LIMIT;
-  const today = now.toISOString().slice(0, 10);
-  const month = now.toISOString().slice(0, 7);
-
-  let state: QuotaState = { d: today, dc: 0, m: month, mc: 0 };
-
-  if (rawToken) {
-    const parsed = verifyToken<QuotaState>(rawToken, options.secret);
-    if (!parsed) {
-      return {
-        ok: false,
-        tampered: true,
-        nextToken: null,
-        dailyUsed: dailyLimit,
-        monthlyUsed: monthlyLimit,
-        retryReason: "Invalid quota token",
-      };
-    }
-    state = {
-      d: parsed.d === today ? today : today,
-      dc: parsed.d === today && typeof parsed.dc === "number" ? Math.max(0, parsed.dc) : 0,
-      m: parsed.m === month ? month : month,
-      mc: parsed.m === month && typeof parsed.mc === "number" ? Math.max(0, parsed.mc) : 0,
-    };
-  }
-
-  const safeAmount = Math.max(0, Math.floor(amount));
-  if (state.dc + safeAmount > dailyLimit) {
-    return {
-      ok: false,
-      tampered: false,
-      nextToken: signToken({ ...state }, options.secret),
-      dailyUsed: state.dc,
-      monthlyUsed: state.mc,
-      retryReason: `Daily free quota (${dailyLimit}) reached. Resets at 00:00 UTC.`,
-    };
-  }
-  if (state.mc + safeAmount > monthlyLimit) {
-    return {
-      ok: false,
-      tampered: false,
-      nextToken: signToken({ ...state }, options.secret),
-      dailyUsed: state.dc,
-      monthlyUsed: state.mc,
-      retryReason: `Monthly free quota (${monthlyLimit}) reached.`,
-    };
-  }
-
-  const nextState: QuotaState = {
-    d: today,
-    dc: state.dc + safeAmount,
-    m: month,
-    mc: state.mc + safeAmount,
-  };
-
-  return {
-    ok: true,
-    tampered: false,
-    nextToken: signToken({ ...nextState }, options.secret),
-    dailyUsed: nextState.dc,
-    monthlyUsed: nextState.mc,
-  };
 }

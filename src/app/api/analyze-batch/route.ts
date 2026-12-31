@@ -1,20 +1,20 @@
+import { geminiRelayEnvironment, relayGemini } from "@/lib/gemini-relay";
 import pLimit from "p-limit";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { classifyWebsite } from "@/lib/classifier";
+import { geminiScreeningTarget } from "@/lib/gemini-classification";
+import { GeminiRequestError } from "@/lib/gemini-errors";
 import { scrapeWebsite } from "@/lib/scraper";
 import {
-  buildCookieOptions,
   canUseServerLlmKeys,
   checkSlidingWindowRateLimit,
-  evaluateSignedQuota,
   getClientIp,
-  hasByokApiKey,
   isValidOrigin,
-  QUOTA_COOKIE_NAME,
 } from "@/lib/security";
 import type { LLMConfig } from "@/lib/types";
 import { normalizeUrl } from "@/lib/url-utils";
+import { privateRouteGuard } from "@/lib/private-route";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -46,6 +46,8 @@ const RequestSchema = z
 
 export async function POST(req: NextRequest) {
   try {
+    const denied = await privateRouteGuard(req);
+    if (denied) return denied;
     if (!isValidOrigin(req)) {
       return NextResponse.json({ error: "Forbidden origin" }, { status: 403 });
     }
@@ -69,25 +71,9 @@ export async function POST(req: NextRequest) {
 
     const { urls, concurrency, timeoutMs, depth, llmConfig } = parsed.data;
     const allowServerKeys = canUseServerLlmKeys(req);
-    const usingByok = hasByokApiKey(llmConfig);
-
-    // Enforce signed daily/monthly quota cookie unless caller supplies their own API key
-    const quota = !usingByok
-      ? evaluateSignedQuota(req.cookies.get(QUOTA_COOKIE_NAME)?.value, urls.length)
-      : null;
-    if (quota && quota.tampered) {
-      return NextResponse.json({ error: "Invalid quota cookie." }, { status: 403 });
-    }
-    if (quota && !quota.ok) {
-      return NextResponse.json(
-        { error: quota.retryReason || "Quota exceeded." },
-        { status: 429 }
-      );
-    }
 
     const config: LLMConfig = {
-      provider:
-        !allowServerKeys && !usingByok ? "heuristic" : llmConfig?.provider ?? "auto",
+      provider: llmConfig?.provider ?? "gemini",
       geminiApiKey: llmConfig?.geminiApiKey,
       groqApiKey: llmConfig?.groqApiKey,
       nvidiaApiKey: llmConfig?.nvidiaApiKey,
@@ -98,6 +84,8 @@ export async function POST(req: NextRequest) {
       openrouterModel: llmConfig?.openrouterModel,
     };
 
+    const environment = geminiRelayEnvironment();
+    const businessEvidence = Boolean(geminiScreeningTarget(config, environment, allowServerKeys));
     const limit = pLimit(concurrency);
 
     const results = await Promise.all(
@@ -105,9 +93,10 @@ export async function POST(req: NextRequest) {
         limit(async () => {
           const normalized = normalizeUrl(rawUrl) || rawUrl;
           try {
-            const scraped = await scrapeWebsite(normalized, timeoutMs, depth);
-            return await classifyWebsite(scraped, config, { allowServerKeys });
+            const scraped = await scrapeWebsite(normalized, timeoutMs, depth, { businessEvidence });
+            return await classifyWebsite(scraped, config, { allowServerKeys, environment, geminiTransport: relayGemini });
           } catch (err) {
+            if (err instanceof GeminiRequestError) throw err;
             const msg = err instanceof Error ? err.message : String(err);
             return {
               id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -132,7 +121,7 @@ export async function POST(req: NextRequest) {
               positiveSignals: [],
               negativeSignals: [],
               pagesCrawled: [],
-              providerUsed: "heuristic",
+              providerUsed: "technical",
               processedAt: new Date().toISOString(),
               error: msg,
             };
@@ -141,16 +130,17 @@ export async function POST(req: NextRequest) {
       )
     );
 
-    const res = NextResponse.json({
+    return NextResponse.json({
       results,
       serverKeysActive: allowServerKeys,
-      quota: quota ? { dailyUsed: quota.dailyUsed, monthlyUsed: quota.monthlyUsed } : undefined,
     });
-    if (quota?.nextToken) {
-      res.cookies.set(QUOTA_COOKIE_NAME, quota.nextToken, buildCookieOptions(35 * 24 * 60 * 60));
-    }
-    return res;
   } catch (err) {
+    if (err instanceof GeminiRequestError) {
+      return NextResponse.json({ error: "Gemini classification paused", category: err.category }, {
+        status: 503,
+        headers: err.retryAfterMs ? { "Retry-After": String(Math.ceil(err.retryAfterMs / 1000)) } : undefined,
+      });
+    }
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }

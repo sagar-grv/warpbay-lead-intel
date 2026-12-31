@@ -1,8 +1,10 @@
+import { geminiRelayEnvironment, relayGemini } from "@/lib/gemini-relay";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { buildFallbackPlan, runWithModelFallback } from "@/lib/llm-fallback";
 import { logEvent } from "@/lib/logger";
 import { sanitizePromptData, wrapUntrustedData } from "@/lib/prompt-safety";
+import { privateRouteGuard } from "@/lib/private-route";
 import {
   canUseServerLlmKeys,
   checkSlidingWindowRateLimit,
@@ -51,6 +53,8 @@ function compactRow(r: CompactChatRow, idx: number): string {
 
 export async function POST(req: NextRequest) {
   try {
+    const denied = await privateRouteGuard(req);
+    if (denied) return denied;
     if (!isValidOrigin(req)) {
       return NextResponse.json({ error: "Forbidden origin" }, { status: 403 });
     }
@@ -96,7 +100,7 @@ User Question: ${sanitizePromptData(question, 500)}`;
         nvidiaApiKey: llmConfig?.nvidiaApiKey,
         openrouterApiKey: llmConfig?.openrouterApiKey,
       },
-      process.env,
+      geminiRelayEnvironment(),
       ["gemini", "groq", "nvidia", "openrouter"],
       allowServerKeys
     );
@@ -105,26 +109,11 @@ User Question: ${sanitizePromptData(question, 500)}`;
       try {
         const res = await runWithModelFallback(targets, async (target) => {
           if (target.provider === "gemini") {
-            const resp = await fetch(
-              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(target.model)}:generateContent`,
-              {
-                method: "POST",
-                signal: AbortSignal.timeout(15000),
-                headers: {
-                  "Content-Type": "application/json",
-                  "x-goog-api-key": target.apiKey,
-                },
-                body: JSON.stringify({
-                  contents: [{ parts: [{ text: prompt }] }],
-                  generationConfig: {
-                    temperature: 0.2,
-                    maxOutputTokens: 2048,
-                    thinkingConfig: { thinkingBudget: 0 },
-                  },
-                }),
-              }
-            );
-            if (!resp.ok) throw new Error(`Gemini HTTP ${resp.status}`);
+            const resp = await relayGemini(target.apiKey, target.model, {
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: { temperature: 0.2, maxOutputTokens: 2048, thinkingConfig: { thinkingBudget: 0 } },
+            }, 15000);
+            target.model = resp.headers.get("x-warpbay-gemini-model") || target.model;
             const data = await resp.json();
             const parts = data?.candidates?.[0]?.content?.parts || [];
             const answer = parts.map((p: { text?: string }) => p.text || "").join("").trim();

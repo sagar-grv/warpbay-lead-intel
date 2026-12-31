@@ -8,6 +8,7 @@
 
 # next.js
 /.next/
+/.next-dev/
 /out/
 
 # production
@@ -25,6 +26,20 @@ yarn-error.log*
 # local env files
 .env
 .env*.local
+.env.*
+!.env.example
+!**/.env.example
+*.secret.json
+*service-account*.json
+*credentials*.json
+*.log
+logs/
+tmp/
+temp/
+*.scrape.html
+browser-profiles/
+test-results/
+private-fixtures/
 
 # vercel
 .vercel

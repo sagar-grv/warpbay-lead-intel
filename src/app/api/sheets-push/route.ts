@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { privateRouteGuard } from "@/lib/private-route";
 import { z } from "zod";
 import { sortRowsByScore } from "@/lib/export";
 import { checkSlidingWindowRateLimit, getClientIp, isValidOrigin } from "@/lib/security";
@@ -63,6 +64,8 @@ async function postToAppsScript(
 
 export async function POST(req: NextRequest) {
   try {
+    const denied = await privateRouteGuard(req);
+    if (denied) return denied;
     if (!isValidOrigin(req)) {
       return NextResponse.json({ ok: false, error: "Forbidden origin" }, { status: 403 });
     }

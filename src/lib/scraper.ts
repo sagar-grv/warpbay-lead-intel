@@ -1,8 +1,11 @@
+import { collectEvidencePage, eventEvidenceCue } from "./classification-evidence";
 import { execFile } from "node:child_process";
 import { promises as dns } from "node:dns";
 import path from "node:path";
 import { promisify } from "node:util";
+import pLimit from "p-limit";
 import * as cheerio from "cheerio";
+import { Agent, fetch as undiciFetch } from "undici";
 import {
   FOR_SALE_PATTERNS,
   FREE_EMAIL_DOMAINS,
@@ -17,22 +20,31 @@ import type {
   ScrapeResult,
   UpcomingEventInfo,
 } from "./types";
-import { assertSafePublicUrl, isBlockedHostname, isPrivateOrReservedIp } from "./url-safety";
+import { resolveSafePublicUrl, isBlockedHostname, isPrivateOrReservedIp } from "./url-safety";
 import { getRootDomain, safeHostname } from "./url-utils";
+import { addScrapeMeasurement, recordPythonFallback, recordScrapeHttp, recordScrapeRequest } from "./scrape-telemetry";
 
 const execFileAsync = promisify(execFile);
+const configuredPythonConcurrency = Number(process.env.PYTHON_FALLBACK_CONCURRENCY || 2);
+const pythonGate = pLimit(Number.isInteger(configuredPythonConcurrency) && configuredPythonConcurrency >= 1 && configuredPythonConcurrency <= 10
+  ? configuredPythonConcurrency : 2);
 
 async function fetchWithCurlCffi(
   url: string,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<{ status: number; finalUrl: string; html: string } | null> {
   try {
     const scriptPath = path.join(process.cwd(), "scripts", "fetch_one.py");
     const timeoutSec = Math.max(5, Math.ceil(timeoutMs / 1000)).toString();
-    const { stdout } = await execFileAsync("python", [scriptPath, url, timeoutSec], {
+    const { stdout } = await pythonGate(() => {
+      signal?.throwIfAborted();
+      return execFileAsync("python", [scriptPath, url, timeoutSec], {
       timeout: timeoutMs + 5000,
       maxBuffer: 2 * 1024 * 1024,
-      windowsHide: true,
+        windowsHide: true,
+        signal,
+      });
     });
     const parsed = JSON.parse(stdout || "{}") as {
       ok?: boolean;
@@ -41,6 +53,7 @@ async function fetchWithCurlCffi(
       html?: string;
     };
     if (parsed.ok && typeof parsed.status === "number") {
+      recordPythonFallback(Buffer.byteLength(parsed.html || "", "utf8"));
       return {
         status: parsed.status,
         finalUrl: parsed.finalUrl || url,
@@ -430,7 +443,7 @@ export function sanitizeCityName(raw: string): string {
 const NON_ORG_EMAIL_SECTION_RE =
   /\b(exhibitor|exhibitors|exhibitor\s+list|speaker|speakers|speaker\s+list|sponsor|sponsors|sponsor\s+list|partner|partners|partner\s+list|media\s+partner|directory|member\s+list|members|msme[\s-]*di|msme|nodal|delegate\s+list|attendee|vendor\s+list|testimonial|client\s+list)\b/i;
 
-function isInsideNonOrgSection($: cheerio.CheerioAPI, el: cheerio.Cheerio<any>): boolean {
+function isInsideNonOrgSection($: cheerio.CheerioAPI, el: cheerio.Cheerio<import("domhandler").AnyNode>): boolean {
   let curr = el.parent();
   for (let depth = 0; depth < 3 && curr.length > 0; depth++) {
     const cls = `${curr.attr("class") || ""} ${curr.attr("id") || ""}`;
@@ -445,7 +458,7 @@ function isInsideNonOrgSection($: cheerio.CheerioAPI, el: cheerio.Cheerio<any>):
 
 function extractEmailsFromScope(
   $: cheerio.CheerioAPI,
-  scope: cheerio.Cheerio<any> | null,
+  scope: cheerio.Cheerio<import("domhandler").AnyNode> | null,
   rawText: string,
   options: { isTrustedBlock?: boolean } = {}
 ): string[] {
@@ -564,7 +577,7 @@ const PHONE_LABEL_RESET_RE = /\b(?:tel|telephone|phone|ph|mob|mobile|call|board|
 
 export function extractPhonesWithFaxFilter(
   $: cheerio.CheerioAPI,
-  scope: cheerio.Cheerio<any> | null,
+  scope: cheerio.Cheerio<import("domhandler").AnyNode> | null,
   rawText: string,
   options: { isTrustedBlock?: boolean } = {}
 ): { phones: string[]; faxExcluded: string[] } {
@@ -1292,10 +1305,11 @@ async function readStreamCapped(
   res: Response,
   maxBytes: number,
   adaptive = false
-): Promise<string> {
+): Promise<{ html: string; bytesRead: number }> {
   if (!res.body) {
     const txt = await res.text();
-    return txt.length > maxBytes ? txt.slice(0, maxBytes) : txt;
+    const html = txt.length > maxBytes ? txt.slice(0, maxBytes) : txt;
+    return { html, bytesRead: Buffer.byteLength(html, "utf8") };
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder("utf-8");
@@ -1319,7 +1333,7 @@ async function readStreamCapped(
   } finally {
     await reader.cancel().catch(() => {});
   }
-  return result;
+  return { html: result, bytesRead };
 }
 
 const MAX_REDIRECT_HOPS = 5;
@@ -1331,23 +1345,45 @@ async function fetchWithTimeout(
     maxBytes?: number;
     adaptive?: boolean;
     allowXml?: boolean;
+    signal?: AbortSignal;
     userAgent?: string;
     acceptLanguage?: string;
   } = {}
 ): Promise<{ status: number; finalUrl: string; html: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
   let currentUrl = url;
   const cap = options.maxBytes ?? MAX_SUBPAGE_BYTES;
+  const agents: Agent[] = [];
 
   try {
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-      await assertSafePublicUrl(currentUrl);
+      signal.throwIfAborted();
+      const dnsStarted = performance.now();
+      const pinned = await resolveSafePublicUrl(currentUrl).finally(() => addScrapeMeasurement("dnsMs", performance.now() - dnsStarted));
+      signal.throwIfAborted();
+      const agent = new Agent({
+        connect: {
+          lookup(hostname, lookupOptions, callback) {
+            if (hostname.toLowerCase().replace(/\.$/, "") !== pinned.url.hostname.toLowerCase().replace(/\.$/, "")) {
+              callback(new Error("Unexpected DNS hostname"), "", 4);
+              return;
+            }
+            if (lookupOptions.all) callback(null, [{ address: pinned.address, family: pinned.family }]);
+            else callback(null, pinned.address, pinned.family);
+          },
+        },
+      });
+      agents.push(agent);
 
-      const res = await fetch(currentUrl, {
+      recordScrapeRequest();
+      const headersStarted = performance.now();
+      const res = await undiciFetch(currentUrl, {
         method: "GET",
         redirect: "manual",
-        signal: controller.signal,
+        signal,
+        dispatcher: agent,
         headers: {
           "User-Agent": options.userAgent || USER_AGENT,
           Accept: options.allowXml
@@ -1358,7 +1394,9 @@ async function fetchWithTimeout(
         },
       });
 
+      addScrapeMeasurement("responseHeaderMs", performance.now() - headersStarted);
       if (res.status >= 300 && res.status < 400) {
+        recordScrapeHttp(0, true);
         const location = res.headers.get("location");
         await res.body?.cancel().catch(() => {});
         if (!location) {
@@ -1376,15 +1414,20 @@ async function fetchWithTimeout(
         ? contentType.includes("xml") || contentType.includes("text/plain")
         : contentType.includes("text/html") || contentType.includes("application/xhtml");
       if (!isOkType) {
+        recordScrapeHttp(0);
         await res.body?.cancel().catch(() => {});
         return { status: res.status, finalUrl: currentUrl, html: "" };
       }
-      const html = await readStreamCapped(res, cap, Boolean(options.adaptive));
+      const downloadStarted = performance.now();
+      const { html, bytesRead } = await readStreamCapped(res as unknown as Response, cap, Boolean(options.adaptive));
+      addScrapeMeasurement("downloadMs", performance.now() - downloadStarted);
+      recordScrapeHttp(bytesRead);
       return { status: res.status, finalUrl: currentUrl, html };
     }
     throw new Error("Too many redirects");
   } finally {
     clearTimeout(timer);
+    await Promise.all(agents.map((agent) => agent.close().catch(() => {})));
   }
 }
 
@@ -1594,6 +1637,7 @@ export function discoverDepth2Links(
         return;
       }
 
+      if (/\b(?:careers?|jobs?|vacanc(?:y|ies)|recruitment)\b/i.test(resolved.pathname + " " + label)) return;
       if (/contact(-us)?|reach-us|get-in-touch/i.test(href) || /\bcontact(\s+us)?\b|\breach us\b/.test(label)) {
         seen.add(key);
         buckets.contact.push(resolved.toString());
@@ -1603,7 +1647,7 @@ export function discoverDepth2Links(
       } else if (/privacy(-policy)?/i.test(href) || /\bprivacy(\s+policy)?\b/.test(label)) {
         seen.add(key);
         buckets.privacy.push(resolved.toString());
-      } else if (/events?|exhibitors?|upcoming|calendar|shows?|editions?|expo/i.test(href) || /\bupcoming\b|\bevents\b|\bexhibitors?\b|\bshows\b|\bexpo\b/.test(label)) {
+      } else if (/events?|exhibitors?|upcoming|calendar|shows?|editions?|expo/i.test(href) || eventEvidenceCue.test(label) || /registration|conferenc|summit|trade-fair|book-(?:a-|your-)?(?:stall|space|stand)/i.test(resolved.pathname)) {
         seen.add(key);
         buckets.events.push(resolved.toString());
       } else if (/portfolio|our-work|brands|subsidiar|division/i.test(href) || /\bportfolio\b|\bour shows\b|\bour brands\b|\bour events\b/.test(label)) {
@@ -1843,6 +1887,8 @@ export function parseScrapeFromHtml(
 
   const $ = cheerio.load(html);
   const jsonLd = parseJsonLd($, finalUrl);
+  const homeEvidence = collectEvidencePage(html, finalUrl, "page_01");
+  baseResult.evidencePages = [homeEvidence];
   const ogSiteName = cleanText($('meta[property="og:site_name"]').attr("content") || "").slice(0, 90);
 
   $("script, style, noscript, svg, iframe, template").remove();
@@ -2011,6 +2057,10 @@ export function parseScrapeFromHtml(
     if (!sub.html) continue;
     const $sub = cheerio.load(sub.html);
     const subLd = parseJsonLd($sub, sub.url);
+    if (!baseResult.evidencePages.some((page) => page.sourceUrl === sub.url)) {
+      const id = "page_" + String(baseResult.evidencePages.length + 1).padStart(2, "0");
+      baseResult.evidencePages.push(collectEvidencePage(sub.html, sub.url, id));
+    }
     if (!jsonLd.orgName && subLd.orgName) jsonLd.orgName = subLd.orgName;
     if (!jsonLd.address && subLd.address) {
       addressCandidates.push({
@@ -2209,7 +2259,7 @@ export function parseScrapeFromHtml(
     jsonLd.state ||
     (footerFallbackLoc.address || footerHasAddressLabel ? footerFallbackLoc.state : "") ||
     "";
-  let hqCountry = normalizeCountryName(
+  const hqCountry = normalizeCountryName(
     bestHq?.country ||
       jsonLd.country ||
       (footerFallbackLoc.address || footerHasAddressLabel ? footerFallbackLoc.country : "") ||
@@ -2421,21 +2471,22 @@ export interface VariantFetchDeps {
   fetchUrl: (
     url: string,
     timeoutMs: number,
-    headers?: { userAgent?: string; acceptLanguage?: string }
+    headers?: { userAgent?: string; acceptLanguage?: string },
+    signal?: AbortSignal,
   ) => Promise<{ status: number; finalUrl: string; html: string }>;
 }
 
 const TLS_ERROR_RE = /CERT_|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME/i;
 const SOCKET_ERROR_RE = /UND_ERR_SOCKET|ECONNRESET|EPIPE|ECONNREFUSED|SOCKET\s+HANG\s+UP|ETIMEDOUT/i;
 
-async function checkPublicDoh(host: string): Promise<boolean> {
+async function checkPublicDoh(host: string, siteSignal?: AbortSignal): Promise<boolean> {
   try {
     const controller = new AbortController();
     const t = setTimeout(() => controller.abort(), 2500);
     try {
       const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=A`, {
         headers: { accept: "application/dns-json" },
-        signal: controller.signal,
+        signal: siteSignal ? AbortSignal.any([siteSignal, controller.signal]) : controller.signal,
       });
       if (!res.ok) return false;
       const data = (await res.json()) as { Answer?: Array<{ data?: string; type?: number }> };
@@ -2453,15 +2504,17 @@ export async function fetchWithVariantFallback(
   timeoutMs: number,
   deps: VariantFetchDeps = {
     lookupDns: (host) => dns.lookup(host, { all: true }),
-    lookupDoh: checkPublicDoh,
+    lookupDoh: (host) => checkPublicDoh(host, siteSignal),
     fetchUrl: (url, ms, hdrs) =>
       fetchWithTimeout(url, ms, {
         maxBytes: MAX_HTML_BYTES,
         adaptive: true,
+        signal: siteSignal,
         userAgent: hdrs?.userAgent,
         acceptLanguage: hdrs?.acceptLanguage,
       }),
-  }
+  },
+  siteSignal?: AbortSignal,
 ): Promise<{
   fetched: { status: number; finalUrl: string; html: string } | null;
   siteStateOverride?: ScrapeResult["siteState"];
@@ -2477,20 +2530,15 @@ export async function fetchWithVariantFallback(
   if (domain.startsWith("www.")) hostVariants.push(domain.slice(4));
   else hostVariants.push(`www.${domain}`);
 
-  const reachableHosts: string[] = [];
-  let blockedByPrivateIp = false;
-  for (const h of hostVariants) {
-    try {
-      const records = await deps.lookupDns(h);
-      if (records.some((r) => isPrivateOrReservedIp(r.address))) {
-        blockedByPrivateIp = true;
-        break;
-      }
-      if (records.length > 0) reachableHosts.push(h);
-    } catch {
-      // try next variant (bare <-> www)
-    }
-  }
+  // The two independent DNS checks can run together. Keep the original host
+  // order and reject the whole site if either answer contains a private IP.
+  const preflightStarted = performance.now();
+  const answers = await Promise.allSettled(hostVariants.map((host) => deps.lookupDns(host)));
+  addScrapeMeasurement("dnsMs", performance.now() - preflightStarted);
+  const blockedByPrivateIp = answers.some((answer) => answer.status === "fulfilled" &&
+    answer.value.some((record) => isPrivateOrReservedIp(record.address)));
+  const reachableHosts = hostVariants.filter((_, index) =>
+    answers[index].status === "fulfilled" && answers[index].value.length > 0);
   if (blockedByPrivateIp) {
     return { fetched: null, siteStateOverride: "blocked", error: "Blocked private or reserved IP" };
   }
@@ -2553,14 +2601,17 @@ export async function fetchWithVariantFallback(
   let timedOut = false;
 
   for (let idx = 0; idx < plan.length; idx++) {
+    if (siteSignal?.aborted) return { fetched, siteStateOverride: "timeout", error: "Website budget exceeded", timedOut: true };
     const step = plan[idx];
     // Only downgrade to http:// when https:// failed at network/TLS level
     if (step.isHttpDowngrade && !sawHttpsNetworkFail && fetched) continue;
     try {
+      addScrapeMeasurement("variants", 1);
       const res = await deps.fetchUrl(
         step.url,
         idx === 0 ? timeoutMs : Math.min(timeoutMs, 3500),
-        step.userAgent ? { userAgent: step.userAgent, acceptLanguage: step.acceptLanguage } : undefined
+        step.userAgent ? { userAgent: step.userAgent, acceptLanguage: step.acceptLanguage } : undefined,
+        siteSignal,
       );
       if (
         !fetched ||
@@ -2572,8 +2623,8 @@ export async function fetchWithVariantFallback(
       if (res.status >= 200 && res.status < 400 && res.html.length > 300) {
         break;
       }
-      // On 403 or 503, continue to retry once with alternate host / second browser UA
-      if (res.status === 401 || res.status === 429) {
+      // Treat explicit access denial and rate limiting as final for this probe.
+      if (res.status === 401 || res.status === 403 || res.status === 429) {
         break;
       }
     } catch (err) {
@@ -2617,8 +2668,13 @@ export async function fetchWithVariantFallback(
 export async function scrapeWebsite(
   inputUrl: string,
   timeoutMs = 6000,
-  depth: CrawlDepth = 2
+  depth: CrawlDepth = 2,
+  options: { hardTimeoutMs?: number; subpageConcurrency?: number; evidenceRanking?: boolean; businessEvidence?: boolean; homepageTransport?: VariantFetchDeps } = {},
 ): Promise<ScrapeResult> {
+  const signal = options.hardTimeoutMs ? AbortSignal.timeout(options.hardTimeoutMs) : undefined;
+  const pageGate = pLimit(options.subpageConcurrency ?? 4);
+  const configuredMaxPages = Number(process.env.MAX_PAGES_PER_SITE || 8);
+  const maxPages = Number.isInteger(configuredMaxPages) && configuredMaxPages >= 1 ? configuredMaxPages : 8;
   const domain = safeHostname(inputUrl);
   const baseResult: ScrapeResult = {
     inputUrl,
@@ -2657,7 +2713,7 @@ export async function scrapeWebsite(
     redirected: false,
   };
 
-  const attempt = await fetchWithVariantFallback(inputUrl, timeoutMs);
+  const attempt = await fetchWithVariantFallback(inputUrl, timeoutMs, options.homepageTransport, signal);
   if (attempt.siteStateOverride === "blocked") {
     return { ...baseResult, siteState: "blocked", error: attempt.error };
   }
@@ -2666,30 +2722,34 @@ export async function scrapeWebsite(
   const timedOutOnFirst = Boolean(attempt.timedOut);
 
   const needsCffiFallback =
-    !timedOutOnFirst &&
+    !signal?.aborted && !timedOutOnFirst &&
     (!fetched ||
-      fetched.status === 401 ||
-      fetched.status === 403 ||
-      fetched.status === 429 ||
-      fetched.status === 503 ||
-      fetched.html.length < 250);
+      (fetched.status >= 200 && fetched.status < 300 && fetched.html.length < 250));
   if (needsCffiFallback && attempt.siteStateOverride !== "dead") {
-    const cffiRes = await fetchWithCurlCffi(inputUrl, 6000);
+    const pythonStarted = performance.now();
+    const cffiRes = await fetchWithCurlCffi(inputUrl, 6000, signal);
+    addScrapeMeasurement("pythonMs", performance.now() - pythonStarted);
     if (cffiRes && cffiRes.html.length > (fetched?.html.length || 0)) {
       fetched = cffiRes;
     }
   }
 
-  if (!fetched) {
+  if (signal?.aborted && fetched?.html) {
+    return { ...parseScrapeFromHtml(inputUrl, fetched.finalUrl, fetched.status, fetched.html), siteState: "timeout", error: "Website budget exceeded" };
+  }
+  if (!fetched || signal?.aborted) {
+    if (signal?.aborted) return { ...baseResult, siteState: "timeout", error: "Website budget exceeded" };
     // At Depth 2/3, if homepage timed out, try /contact, /contact-us, /about, /about-us before final Blocked label
     if (depth >= 2 && attempt.siteStateOverride === "timeout") {
       const rescuePaths = ["/contact", "/contact-us", "/about", "/about-us"];
+      addScrapeMeasurement("rescueRequests", rescuePaths.length);
       const rescueResults = await Promise.allSettled(
-        rescuePaths.map((p) =>
+        rescuePaths.map((p) => pageGate(() =>
           fetchWithTimeout(new URL(p, inputUrl).toString(), Math.min(timeoutMs, 2500), {
             userAgent: ALT_USER_AGENT,
+            signal,
             acceptLanguage: "en-GB,en;q=0.9,en-US;q=0.8",
-          })
+          }))
         )
       );
       const okSub = rescueResults
@@ -2708,19 +2768,27 @@ export async function scrapeWebsite(
   }
 
   // First pass parse to check site state and discover contact/about/privacy links
+  const homeParseStarted = performance.now();
   const homeParsed = parseScrapeFromHtml(inputUrl, fetched.finalUrl, fetched.status, fetched.html);
-  if (depth === 1 || homeParsed.siteState !== "ok" || !fetched.html) {
+  addScrapeMeasurement("parseMs", performance.now() - homeParseStarted);
+  if (depth === 1 || maxPages <= 1 || homeParsed.siteState !== "ok" || !fetched.html) {
     return homeParsed;
   }
 
   // Safe SSRF-checked sitemap.xml fallback for sparse JS-shell / Wix sites
+  let sitemapHints = "";
+  let sitemapCrawledUrl = "";
+  let sitemapFetched = 0;
   if (homeParsed.bodyText.length < 180) {
+    const sitemapStarted = performance.now();
     try {
       const sitemapUrl = new URL("/sitemap.xml", fetched.finalUrl).toString();
       const smRes = await fetchWithTimeout(sitemapUrl, Math.min(timeoutMs, 3000), {
         maxBytes: 180_000,
         allowXml: true,
+        signal,
       });
+      sitemapFetched = 1;
       if (smRes.status >= 200 && smRes.status < 400 && smRes.html) {
         const locs = Array.from(smRes.html.matchAll(/<loc>([^<]+)<\/loc>/gi))
           .map((m) => m[1].trim())
@@ -2736,6 +2804,8 @@ export async function scrapeWebsite(
           .filter((p) => p.length >= 3 && !/^sitemap/i.test(p))
           .join(" | ");
         if (slugHints) {
+          sitemapHints = slugHints.slice(0, 600);
+          sitemapCrawledUrl = sitemapUrl;
           homeParsed.headingsText = [homeParsed.headingsText, slugHints.slice(0, 600)]
             .filter(Boolean)
             .join(" | ");
@@ -2744,6 +2814,8 @@ export async function scrapeWebsite(
       }
     } catch {
       // skip unavailable sitemap
+    } finally {
+      addScrapeMeasurement("sitemapMs", performance.now() - sitemapStarted);
     }
   }
 
@@ -2752,7 +2824,10 @@ export async function scrapeWebsite(
   const links = discoverDepth2Links($, fetched.finalUrl, depth);
   // Also crawl privacy/terms/organiser subpages when looking for local subsidiary legal entity
   const fallbackPaths = ["/contact", "/contact-us", "/about", "/about-us", "/privacy-policy", "/terms"];
+  const prioritizeEvents = options.businessEvidence || options.evidenceRanking && homeParsed.emails.length > 0 &&
+    homeParsed.upcomingEvents.length === 0 && !homeParsed.explicitOrganizerText;
   const orderedSubTargets: string[] = [
+    ...(prioritizeEvents ? [...links.events, ...links.portfolio] : []),
     ...links.contact,
     ...links.about,
     ...links.privacy,
@@ -2776,18 +2851,19 @@ export async function scrapeWebsite(
     !homeParsed.organizerCandidate ||
     homeParsed.genericEmailsOnly;
 
-  const uniqueTargets = Array.from(new Set(orderedSubTargets)).slice(0, needsDeepInfo ? 4 : 2);
+  const uniqueTargets = Array.from(new Set(orderedSubTargets)).slice(0, Math.max(0, Math.min(needsDeepInfo ? 4 : 2, maxPages - 1 - sitemapFetched)));
   const subpages: SubpageFixture[] = [];
 
   if (uniqueTargets.length > 0) {
     const subResults = await Promise.allSettled(
-      uniqueTargets.map((link) => fetchWithTimeout(link, Math.min(timeoutMs, 3500)))
+      uniqueTargets.map((link) => pageGate(() => fetchWithTimeout(link, Math.min(timeoutMs, 3500), { signal })))
     );
     for (let i = 0; i < subResults.length; i++) {
       const settled = subResults[i];
       if (settled.status !== "fulfilled") continue;
       const sub = settled.value;
-      if (sub.status >= 200 && sub.status < 400 && sub.html) {
+      if (sub.status >= 200 && sub.status < 400 && sub.html &&
+          detectSiteState(sub.status, "", cleanText(cheerio.load(sub.html)("body").text()).slice(0, 2200)) === "ok") {
         const finalSubUrl = sub.finalUrl || uniqueTargets[i];
         subpages.push({
           url: finalSubUrl,
@@ -2798,12 +2874,24 @@ export async function scrapeWebsite(
     }
   }
 
+  const finalParseStarted = performance.now();
   const finalParsed = parseScrapeFromHtml(inputUrl, fetched.finalUrl, fetched.status, fetched.html, subpages);
+  addScrapeMeasurement("parseMs", performance.now() - finalParseStarted);
+  if (subpages.length < uniqueTargets.length || depth > 1 && !uniqueTargets.length) finalParsed.incompleteEvidence = true;
+  if (signal?.aborted) return { ...finalParsed, siteState: "timeout", error: "Website budget exceeded" };
+  if (sitemapHints) {
+    finalParsed.headingsText = [finalParsed.headingsText, sitemapHints].filter(Boolean).join(" | ");
+    if (sitemapCrawledUrl && !finalParsed.pagesCrawled.includes(sitemapCrawledUrl)) finalParsed.pagesCrawled.push(sitemapCrawledUrl);
+  }
 
   // Depth 3: visit up to 3 external linked event domains as context (SSRF-checked)
-  if (depth === 3 && links.external.length > 0) {
+  if (depth === 3 && links.external.length > 0 && maxPages > 1 + sitemapFetched + uniqueTargets.length) {
+    const linkedEvidence = finalParsed.evidencePages?.[0]?.links || [];
+    const affiliated = links.external.filter((url) => linkedEvidence.some((link) => link.url === url &&
+      /\b(?:our|flagship|organi[sz]ed|owned|produced|part of|a brand of)\b/i.test(link.text + " " + link.context)));
+    const externalTargets = (options.businessEvidence ? affiliated : links.external).slice(0, maxPages - 1 - sitemapFetched - uniqueTargets.length);
     const extResults = await Promise.allSettled(
-      links.external.map((link) => fetchWithTimeout(link, Math.min(timeoutMs, 4000)))
+      externalTargets.map((link) => pageGate(() => fetchWithTimeout(link, Math.min(timeoutMs, 4000), { signal })))
     );
     const extNotes: string[] = [];
     for (let i = 0; i < extResults.length; i++) {
@@ -2814,8 +2902,14 @@ export async function scrapeWebsite(
         const $ext = cheerio.load(ext.html);
         $ext("script, style, noscript, svg, iframe, template").remove();
         const extTitle = cleanText($ext("title").first().text()).slice(0, 90);
-        finalParsed.pagesCrawled.push(`[ext] ${ext.finalUrl || links.external[i]}`);
+        const extText = cleanText($ext("body").text()).slice(0, 1000);
+        finalParsed.pagesCrawled.push(`[ext] ${ext.finalUrl || externalTargets[i]}`);
+        const evidence = finalParsed.evidencePages;
+        if (evidence && !evidence.some((page) => page.sourceUrl === ext.finalUrl)) {
+          evidence.push(collectEvidencePage(ext.html, ext.finalUrl || externalTargets[i], "page_" + String(evidence.length + 1).padStart(2, "0")));
+        }
         extNotes.push(`[Linked external site: ${extTitle}]`);
+        (finalParsed.externalPageContext ||= []).push(`${ext.finalUrl || externalTargets[i]} | ${extTitle} | ${extText}`);
       }
     }
     if (extNotes.length > 0) {
@@ -2823,5 +2917,5 @@ export async function scrapeWebsite(
     }
   }
 
-  return finalParsed;
+  return signal?.aborted ? { ...finalParsed, siteState: "timeout", error: "Website budget exceeded" } : finalParsed;
 }

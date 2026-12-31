@@ -1,4 +1,9 @@
+import { hasUsableBusinessEvidence } from "./classification-evidence";
+import { GeminiEvidenceError, geminiScreeningTarget, requestGeminiEvidence, unresolvedGeminiRow } from "./gemini-classification";
+import { sendGemini, type GeminiTransport } from "./gemini-gateway";
 import pLimit from "p-limit";
+import { checkGeminiCooldown, geminiResponseError, GeminiRequestError, rememberGeminiError } from "./gemini-errors";
+export { GeminiRequestError as GeminiBatchHttpError } from "./gemini-errors";
 import { z } from "zod";
 import {
   CLIENT_WORK_PHRASES,
@@ -8,7 +13,7 @@ import {
 import {
   buildFallbackPlan,
   classifyFailureKind,
-  type ConcreteProvider,
+  ProviderBudgetError,
   type ModelTarget,
   runWithModelFallback,
 } from "./llm-fallback";
@@ -31,9 +36,7 @@ import { getRootDomain } from "./url-utils";
 
 // Independent concurrency gates per provider so Gemini never waits behind Groq
 const groqGate = pLimit(1);
-const geminiGate = pLimit(3);
 const otherGate = pLimit(2);
-let autoTurnCounter = 0;
 
 const LLMClassificationSchema = z.object({
   companyOrEventName: z.string().default(""),
@@ -49,6 +52,94 @@ const LLMClassificationSchema = z.object({
   evidenceQuote: z.string().default(""),
 });
 
+export type LLMClassification = z.infer<typeof LLMClassificationSchema>;
+
+/** Upper bound for the current Gemini batch prompt, before claiming peer tasks. */
+export function estimateGeminiBatchPromptLength(items: Array<{ companyId: string; scrape: ScrapeResult }>): number {
+  if (!items.length) return 0;
+  const prompts = items.map((item) => buildLLMPrompt(item.scrape, detectSignals(item.scrape)));
+  const shared = prompts[0].slice(0, prompts[0].indexOf("Return ONLY valid JSON:"));
+  return shared.length + 600 + prompts.reduce((length, prompt, index) =>
+    length + prompt.length - prompt.indexOf("Website URL:") + items[index].companyId.length + 80, 0);
+}
+
+function isObviousNonOrganizer(signals: ReturnType<typeof detectSignals>, score: number): boolean {
+  const onlySoftGovtVolunteer =
+    signals.negativeSignals.length === 1 &&
+    signals.negativeSignals[0].category === "Non-profits and government" &&
+    signals.negativeSignals[0].keywords.every((k) => k === "volunteer" || k === "ministry");
+  return !onlySoftGovtVolunteer && signals.positiveSignals.length === 0 &&
+    signals.negativeSignals.length > 0 && score <= 20;
+}
+
+/** Uses the same deterministic decision as classifyWebsite before forming AI batches. */
+export function canClassifyWithoutAi(scrape: ScrapeResult): boolean {
+  if (scrape.siteState !== "ok") return true;
+  const signals = detectSignals(scrape);
+  return isObviousNonOrganizer(signals, classifyHeuristic(scrape, signals).score);
+}
+
+/** A bounded batch request. Missing or duplicate IDs are deliberately left for retry. */
+export function classifyGeminiBatch(
+  items: Array<{ companyId: string; scrape: ScrapeResult }>, apiKey: string, model: string,
+  beforeRequest?: (prompt: string) => Promise<void>, maxOutputTokens?: number,
+) {
+  return requestGeminiBatch(items, apiKey, model, beforeRequest, maxOutputTokens);
+}
+
+async function requestGeminiBatch(
+  items: Array<{ companyId: string; scrape: ScrapeResult }>,
+  apiKey: string,
+  model: string,
+  beforeRequest?: (prompt: string) => Promise<void>,
+  maxOutputTokens = 8000,
+): Promise<{ classifications: Map<string, LLMClassification>; usage?: { inputTokens: number; outputTokens: number } }> {
+  if (items.length < 1 || items.length > 10) throw new Error("Gemini batch size must be 1–10");
+  const ids = new Set(items.map((item) => item.companyId));
+  if (ids.size !== items.length) throw new Error("Duplicate company IDs in Gemini input");
+  const firstPrompt = buildLLMPrompt(items[0].scrape, detectSignals(items[0].scrape));
+  const sharedRules = firstPrompt.slice(0, firstPrompt.indexOf("Return ONLY valid JSON:"));
+  const prompt = `${sharedRules}\nClassify each independent company below. Return ONLY JSON in the form {"results":[{"company_id":"exact input ID","classification":{...}}]}. Include exactly one result for each input ID. Each classification must contain companyOrEventName, type, eventType, score (0–100), organizerName, city, state, country, address, notes and evidenceQuote. Never infer one company's facts from another.\n\n${items.map((item) => {
+    const evidence = buildLLMPrompt(item.scrape, detectSignals(item.scrape));
+    return `COMPANY ID: ${item.companyId}\n${evidence.slice(evidence.indexOf("Website URL:"))}`;
+  }).join("\n\n--- NEXT COMPANY ---\n\n")}`;
+  if (prompt.length > 36000) throw new Error("Gemini batch exceeds safe prompt size");
+  if (!beforeRequest) checkGeminiCooldown(apiKey, model);
+  const requestStarted = Date.now();
+  const response = await sendGemini(apiKey, model, {
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.1, responseMimeType: "application/json",
+      maxOutputTokens: Math.min(maxOutputTokens, 800 * items.length),
+    },
+  }, 30000, beforeRequest ? () => beforeRequest(prompt) : undefined);
+  const requestMs = Date.now() - requestStarted;
+  if (!response.ok) console.info(JSON.stringify({ event: "gemini_request", mode: "batch", companies: items.length, status: response.status, ms: requestMs }));
+  if (!response.ok) {
+    const failure = await geminiResponseError(response);
+    if (!beforeRequest) rememberGeminiError(apiKey, model, failure);
+    throw failure;
+  }
+  const payload = await response.json();
+  const usage = tokenUsage(payload?.usageMetadata?.promptTokenCount, payload?.usageMetadata?.candidatesTokenCount);
+  console.info(JSON.stringify({ event: "gemini_request", mode: "batch", companies: items.length, status: response.status, ms: requestMs,
+    inputTokens: usage?.inputTokens ?? null, outputTokens: usage?.outputTokens ?? null }));
+  const parsed = z.object({ results: z.array(z.object({ company_id: z.string(), classification: z.unknown() })) })
+    .parse(parseJsonFromLLM(payload?.candidates?.[0]?.content?.parts?.[0]?.text || ""));
+  const classifications = new Map<string, LLMClassification>();
+  const duplicates = new Set<string>();
+  const seen = new Set<string>();
+  for (const result of parsed.results) {
+    if (!ids.has(result.company_id)) continue;
+    if (seen.has(result.company_id)) { duplicates.add(result.company_id); continue; }
+    seen.add(result.company_id);
+    const valid = LLMClassificationSchema.safeParse(result.classification);
+    if (valid.success) classifications.set(result.company_id, valid.data);
+  }
+  for (const id of duplicates) classifications.delete(id);
+  return { classifications, usage };
+}
+
 export function verifyQuoteInSource(quote: string, scrape: ScrapeResult): boolean {
   const cleaned = quote.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   if (cleaned.length < 10) return false;
@@ -60,6 +151,15 @@ export function verifyQuoteInSource(quote: string, scrape: ScrapeResult): boolea
   if (words.length < 3) return false;
   const matched = words.filter((w) => corpus.includes(w)).length;
   return matched / words.length >= 0.8;
+}
+
+export function hasIsolatedBatchEvidence(result: { evidenceQuote: string; companyOrEventName?: string }, scrape: ScrapeResult, peers: ScrapeResult[]): boolean {
+  const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const quote = normalize(result.evidenceQuote);
+  const containsQuote = (site: ScrapeResult) => [site.title, site.ogSiteName, site.metaDescription,
+    site.headingsText, site.bodyText, site.footerText].some((part) => (" " + normalize(part) + " ").includes(" " + quote + " "));
+  return quote.length >= 10 && containsQuote(scrape) && !peers.some(containsQuote) &&
+    (!result.companyOrEventName || verifyClaimInScrape(result.companyOrEventName, scrape));
 }
 
 export function verifyClaimInScrape(claim: string, scrape: ScrapeResult): boolean {
@@ -360,7 +460,9 @@ export function mapToCanonicalType(
     return "Association (also organizes)";
   }
 
-  if (isSparseJsShell && !hasMetaOrganizerProof && scrape.emails.length === 0 && scrape.phones.length === 0) {
+  const shortConferenceWithOwnershipEvidence = signals.hasOwnRegistrationProof && /\bconference\b/i.test(titleMeta) &&
+    /\b(?:organi[sz]ed|owned|produced)\s+by\b/i.test(scrape.headingsText + " " + scrape.bodyText);
+  if (isSparseJsShell && !hasMetaOrganizerProof && !shortConferenceWithOwnershipEvidence && scrape.emails.length === 0 && scrape.phones.length === 0) {
     return "Not checked";
   }
 
@@ -694,16 +796,21 @@ export function detectSignals(scrape: ScrapeResult): {
   }
 
   for (const sig of POSITIVE_ORGANIZER_SIGNALS) {
-    if (titleZone.includes(sig.phrase)) {
+    // "expo" inside "exporter" is not an event signal. Preserve the existing
+    // matching behavior for other phrases, including "trade fair" in "trade fairs".
+    const matches = (zone: string) => sig.phrase === "expo"
+      ? /(?<![a-z0-9])expo(?![a-z0-9])/i.test(zone)
+      : zone.includes(sig.phrase);
+    if (matches(titleZone)) {
       positiveSignals.push(sig.phrase);
       positiveWeight += Math.round(sig.weight * 1.5);
-    } else if (metaZone.includes(sig.phrase)) {
+    } else if (matches(metaZone)) {
       positiveSignals.push(sig.phrase);
       positiveWeight += Math.round(sig.weight * 1.25);
-    } else if (bodyZone.includes(sig.phrase)) {
+    } else if (matches(bodyZone)) {
       positiveSignals.push(sig.phrase);
       positiveWeight += sig.weight;
-    } else if (footerZone.includes(sig.phrase)) {
+    } else if (matches(footerZone)) {
       positiveSignals.push(sig.phrase);
       positiveWeight += Math.round(sig.weight * 0.5);
     }
@@ -752,10 +859,20 @@ export function detectSignals(scrape: ScrapeResult): {
     positiveWeight += 6;
   }
 
+  const hasOwnRegistrationProof =
+    /(book\s+(?:a|your)\s+(?:stall|booth|stand)|stall\s+booking|booth\s+booking|exhibitor\s+registration|visitor\s+registration|delegate\s+registration|register\s+as\s+(?:exhibitor|visitor)|sponsorship\s+opportunities|exhibit\s+with\s+us|register\s+to\s+exhibit|why\s+exhibit|exhibitor\s+list|floor\s+plan)/i.test(
+      fullHaystack
+    );
+
+  // The reference examples distinguish who the site addresses. A PCO selling to
+  // event owners is different from an organizer inviting exhibitors to its own show.
+  const ownerFacingService =
+    /\b(request\s+(?:a\s+)?proposal|association\s+management|conference\s+management\s+services|registration\s+management\s+(?:services|solutions)|total\s+solutions\s+for\s+(?:overseas\s+)?organi[sz]ers|country\s+pavilion\s+management|turnkey\s+event\s+solutions)\b/i.test(`${titleZone} ${metaZone} ${bodyZone.slice(0, 3000)}`);
   const hasClientWorkSignals =
     CLIENT_WORK_PHRASES.some((re) => re.test(`${titleZone} ${metaZone}`)) ||
     (!/\b(expo|trade\s+show|trade\s+fair|summit|conference)\b/i.test(`${titleZone} ${metaZone}`) &&
       CLIENT_WORK_PHRASES.some((re) => re.test(bodyZone))) ||
+    (ownerFacingService && !hasOwnRegistrationProof) ||
     /\b(wedding\s+planner|destination\s+wedding|catering|artist\s+booking|dj\s+night)\b/i.test(
       `${titleZone} ${metaZone}`
     );
@@ -768,11 +885,6 @@ export function detectSignals(scrape: ScrapeResult): {
   const isVenueInTitle =
     /\b(exhibition\s+cent(?:er|re)|convention\s+cent(?:er|re)|expo\s+cent(?:er|re)|trade\s+expositions?|expo\s+mart)\b/i.test(
       `${titleZone} ${scrape.jsonLdOrgName.toLowerCase()} ${(scrape.organizerCandidate || "").toLowerCase()}`
-    );
-
-  const hasOwnRegistrationProof =
-    /(book\s+(?:a|your)\s+(?:stall|booth|stand)|stall\s+booking|booth\s+booking|exhibitor\s+registration|visitor\s+registration|delegate\s+registration|register\s+as\s+(?:exhibitor|visitor)|sponsorship\s+opportunities|exhibit\s+with\s+us|why\s+exhibit|exhibitor\s+list|floor\s+plan)/i.test(
-      fullHaystack
     );
 
   const currentYear = new Date().getFullYear();
@@ -1120,7 +1232,7 @@ function classifyHeuristic(
   if (scrape.siteState === "blocked" || scrape.siteState === "timeout") {
     return {
       website: scrape.inputUrl,
-      companyOrEventName: cleanTitleName(scrape.title, scrape.domain),
+      companyOrEventName: guessNameFromDomain(scrape.domain),
       type: "Blocked (verify)",
       eventType: "",
       score: 30,
@@ -1350,6 +1462,7 @@ interface FinalizeDraft {
 interface FinalizeOptions {
   mode: "heuristic" | "llm";
   quoteVerified?: boolean;
+  evidenceQuote?: string;
 }
 
 /**
@@ -1987,7 +2100,23 @@ export function finalizeClassifiedRow(
   const hasMetaOrganizerProof = /\b(expo|exhibition|trade\s+show|trade\s+fair|summit|b2b\s+conference|confex)\b/i.test(
     `${scrape.title} ${scrape.ogSiteName} ${scrape.metaDescription} ${scrape.headingsText}`
   );
-  const isJsShellOrganizer = isSparseJsShell && hasMetaOrganizerProof;
+  // A short first-party event page can still establish ownership. Require a
+  // literal quote, a verified identity, and a registration signal together.
+  const normalizeEvidence = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const ownershipText = " " + normalizeEvidence([scrape.title, scrape.headingsText, scrape.bodyText, scrape.footerText].join(" ")) + " ";
+  const owner = normalizeEvidence(finalOrgName);
+  const quote = normalizeEvidence(options.evidenceQuote || "");
+  const ownsNamedEvent = Boolean(owner && [
+    "organized by " + owner, "organised by " + owner, "owned by " + owner, "produced by " + owner,
+    owner + " organizes", owner + " organises", owner + " owns", owner + " produces",
+  ].some((phrase) => ownershipText.includes(" " + phrase + " ") &&
+    !["not", "never", "isn t", "is not"].some((negation) => ownershipText.includes(" " + negation + " " + phrase + " "))));
+  const verifiedFirstPartyEvent = options.mode === "llm" && options.quoteVerified === true &&
+    quote.length >= 10 && ownershipText.includes(" " + quote + " ") &&
+    finalOrgVerified && !isBrandFallback && !isAppTermsOrg && ownsNamedEvent &&
+    signals.hasOwnRegistrationProof && /\b(expo|exhibition|trade show|trade fair|summit|conference|congress|confex)\b/i.test(scrape.title + " " + scrape.headingsText) &&
+    /^(?:Organizer|Association \(also organizes\))/.test(canonicalType);
+  const isJsShellOrganizer = isSparseJsShell && hasMetaOrganizerProof && !verifiedFirstPartyEvent;
   const isStaleOrganizer = signals.hasOldEditionOnly && /Organizer|Association/.test(canonicalType);
   const isVenuePlusOrganizer = canonicalType === "Venue + Organizer";
   const hasRecurringOwnB2BEvent =
@@ -2063,7 +2192,7 @@ export function finalizeClassifiedRow(
   ) {
     if (adjustedScore > 66) adjustedScore = 66;
   }
-  if (finalEmails.length === 0 && finalPhones.length === 0 && !finalCity && adjustedScore > 66) {
+  if (!verifiedFirstPartyEvent && finalEmails.length === 0 && finalPhones.length === 0 && !finalCity && adjustedScore > 66) {
     adjustedScore = 66;
   }
 
@@ -2444,30 +2573,15 @@ function parseJsonFromLLM(text: string): unknown {
   return JSON.parse(jsonStr.slice(start, end + 1));
 }
 
-async function callGemini(prompt: string, apiKey: string, model: string): Promise<z.infer<typeof LLMClassificationSchema>> {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  const res = await fetch(endpoint, {
-    method: "POST",
-    signal: AbortSignal.timeout(9000),
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey,
-    },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: "application/json",
-      },
-    }),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(`Gemini HTTP ${res.status}: ${errText.slice(0, 160)}`);
-  }
-  const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-  return LLMClassificationSchema.parse(parseJsonFromLLM(text));
+interface ClassificationInvocation {
+  actualModel?: string;
+  classification: z.infer<typeof LLMClassificationSchema>;
+  usage?: { inputTokens: number; outputTokens: number };
+}
+
+function tokenUsage(input: unknown, output: unknown): ClassificationInvocation["usage"] {
+  return Number.isInteger(input) && Number.isInteger(output) && Number(input) >= 0 && Number(output) >= 0
+    ? { inputTokens: Number(input), outputTokens: Number(output) } : undefined;
 }
 
 async function sleep(ms: number): Promise<void> {
@@ -2479,11 +2593,13 @@ async function callOpenAICompatible(
   prompt: string,
   apiKey: string,
   model: string,
-  extraHeaders?: Record<string, string>
-): Promise<z.infer<typeof LLMClassificationSchema>> {
+  extraHeaders?: Record<string, string>,
+  beforeRequest?: () => Promise<void>
+): Promise<ClassificationInvocation> {
   const body: Record<string, unknown> = {
     model,
     temperature: 0.1,
+    max_tokens: Math.max(512, Number(process.env.AI_MAX_OUTPUT_TOKENS || 2000)),
     messages: [
       { role: "system", content: "Return strictly valid JSON only, no markdown or extra text." },
       { role: "user", content: prompt },
@@ -2495,6 +2611,7 @@ async function callOpenAICompatible(
 
   let lastErr = "";
   for (let attempt = 0; attempt < 2; attempt++) {
+    await beforeRequest?.();
     const res = await fetch(endpoint, {
       method: "POST",
       signal: AbortSignal.timeout(9000),
@@ -2517,18 +2634,20 @@ async function callOpenAICompatible(
     }
     const data = await res.json();
     const text = data?.choices?.[0]?.message?.content || "";
-    return LLMClassificationSchema.parse(parseJsonFromLLM(text));
+    return {
+      classification: LLMClassificationSchema.parse(parseJsonFromLLM(text)),
+      usage: tokenUsage(data?.usage?.prompt_tokens, data?.usage?.completion_tokens),
+    };
   }
   throw new Error(lastErr || "Rate limited");
 }
 
 async function invokeClassificationTarget(
   target: ModelTarget,
-  prompt: string
-): Promise<z.infer<typeof LLMClassificationSchema>> {
-  if (target.provider === "gemini") {
-    return callGemini(prompt, target.apiKey, target.model);
-  }
+  prompt: string,
+  beforeRequest?: () => Promise<void>,
+): Promise<ClassificationInvocation> {
+  if (target.provider === "gemini") throw new Error("Gemini must use the business evidence classifier");
   const endpoint =
     target.provider === "groq"
       ? "https://api.groq.com/openai/v1/chat/completions"
@@ -2537,7 +2656,7 @@ async function invokeClassificationTarget(
       : "https://openrouter.ai/api/v1/chat/completions";
   const extraHeaders =
     target.provider === "openrouter" ? { "X-Title": "Warpbay Organizer Intel" } : undefined;
-  return callOpenAICompatible(endpoint, prompt, target.apiKey, target.model, extraHeaders);
+  return callOpenAICompatible(endpoint, prompt, target.apiKey, target.model, extraHeaders, beforeRequest);
 }
 
 /**
@@ -2627,35 +2746,91 @@ export function verifyClaimsAgainstScrape(
 export async function classifyWebsite(
   scrape: ScrapeResult,
   config: LLMConfig,
-  options: { allowServerKeys?: boolean } = {}
+  options: {
+    allowServerKeys?: boolean;
+    environment?: NodeJS.ProcessEnv;
+    geminiTransport?: GeminiTransport;
+    maxTargets?: number;
+    preferDistinctProviders?: boolean;
+    beforeTarget?: (target: ModelTarget, prompt: string) => Promise<void>;
+    beforeProviderRequest?: (target: ModelTarget, prompt: string) => Promise<void>;
+    afterTarget?: (target: ModelTarget, result: { ok: boolean; latencyMs: number; error?: string; status?: number; geminiError?: GeminiRequestError; inputTokens?: number; outputTokens?: number }) => Promise<void>;
+    classificationOverride?: { classification: LLMClassification; providerLabel: string };
+    requireSuccessfulAi?: boolean;
+    companyId?: string;
+    geminiCorrection?: GeminiEvidenceError;
+  } = {}
 ): Promise<AnalyzedRow> {
   const allowServerKeys = options.allowServerKeys ?? true;
+  const environment = options.environment ?? process.env;
+  const semanticTarget = geminiScreeningTarget(config, environment, allowServerKeys);
+  if (semanticTarget) {
+    const item = { companyId: options.companyId || scrape.normalizedUrl.slice(0, 100) || "company", scrape };
+    if (!hasUsableBusinessEvidence(scrape)) return unresolvedGeminiRow(item, null);
+    if (!semanticTarget.apiKey) throw new GeminiRequestError(0, 0, "Gemini credential missing", false, "INVALID_CREDENTIAL");
+
+    const run = async (correction?: GeminiEvidenceError) => {
+      const start = Date.now();
+      try {
+        const response = await requestGeminiEvidence([item], semanticTarget, {
+          transport: options.geminiTransport,
+          correction: correction?.reason,
+          beforeRequest: options.beforeTarget || options.beforeProviderRequest ? async (prompt) => {
+            await options.beforeTarget?.(semanticTarget, prompt);
+            await options.beforeProviderRequest?.(semanticTarget, prompt);
+          } : undefined,
+        });
+        await options.afterTarget?.(semanticTarget, {
+          ok: true, status: 200, latencyMs: Date.now() - start,
+          inputTokens: response.usage?.inputTokens, outputTokens: response.usage?.outputTokens,
+        });
+        const row = response.accepted.get(item.companyId);
+        if (row) return row;
+        const failure = response.invalid.get(item.companyId) || new GeminiEvidenceError("missing-company-response");
+        if (correction) return unresolvedGeminiRow(item, response.model, failure, correction);
+        throw failure;
+      } catch (error) {
+        if (!(error instanceof GeminiEvidenceError)) await options.afterTarget?.(semanticTarget, {
+          ok: false, latencyMs: Date.now() - start, error: error instanceof Error ? error.message : String(error),
+          status: error instanceof GeminiRequestError ? error.status : undefined,
+          geminiError: error instanceof GeminiRequestError ? error : undefined,
+        });
+        throw error;
+      }
+    };
+    try {
+      return await run(options.geminiCorrection);
+    } catch (error) {
+      if (!(error instanceof GeminiEvidenceError) || options.requireSuccessfulAi) throw error;
+      try {
+        return await run(error);
+      } catch (retryError) {
+        if (!(retryError instanceof GeminiRequestError) || retryError.category !== "LOCAL_RATE_LIMIT" || retryError.retryAfterMs > 5000) throw retryError;
+        await sleep(retryError.retryAfterMs);
+        return run(error);
+      }
+    }
+  }
+  // Explicit compatibility providers keep their separate legacy classifier.
+
   const signals = detectSignals(scrape);
   const heuristicBase = classifyHeuristic(scrape, signals);
 
   const baseId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const now = new Date().toISOString();
 
-  const geminiKey =
-    config.geminiApiKey?.trim() || (allowServerKeys ? process.env.GEMINI_API_KEY?.trim() : "") || "";
-  const groqKey =
-    config.groqApiKey?.trim() || (allowServerKeys ? process.env.GROQ_API_KEY?.trim() : "") || "";
-
-  const preferredAutoOrder: ConcreteProvider[] | undefined =
-    config.provider === "auto"
-      ? groqKey && geminiKey && autoTurnCounter++ % 3 !== 0
-        ? ["gemini", "groq", "nvidia", "openrouter"]
-        : ["groq", "gemini", "nvidia", "openrouter"]
-      : undefined;
-
-  const fallbackPlan = buildFallbackPlan(config, process.env, preferredAutoOrder, allowServerKeys);
+  const allTargets = buildFallbackPlan(config, environment, undefined, allowServerKeys)
+    .filter((target) => target.provider !== "gemini");
+  const fallbackPlan = (options.preferDistinctProviders
+    ? [...allTargets.filter((target, index) => allTargets.findIndex((candidate) => candidate.provider === target.provider) === index),
+       ...allTargets.filter((target, index) => allTargets.findIndex((candidate) => candidate.provider === target.provider) !== index)]
+    : allTargets).slice(0, options.maxTargets ?? Number.POSITIVE_INFINITY);
 
   // Skip LLM for confirmed dead/for_sale/parked/placeholder/server_error/SSRF-blocked/DNS-dead sites
   // Priority 5: AI Rescue MUST NOT invent country, city, contacts, or trade show type from domain name alone!
   if (
-    config.provider === "heuristic" ||
-    scrape.siteState !== "ok" ||
-    fallbackPlan.length === 0
+    (config.provider === "heuristic" && !options.classificationOverride) ||
+    scrape.siteState !== "ok"
   ) {
     return {
       ...heuristicBase,
@@ -2667,18 +2842,9 @@ export async function classifyWebsite(
   }
 
   // Fast-path: skip LLM on obvious low-confidence non-organizers
-  const onlySoftGovtVolunteer =
-    signals.negativeSignals.length === 1 &&
-    signals.negativeSignals[0].category === "Non-profits and government" &&
-    signals.negativeSignals[0].keywords.every((k) => k === "volunteer" || k === "ministry");
+  const obviousNonOrganizer = isObviousNonOrganizer(signals, heuristicBase.score);
 
-  const obviousNonOrganizer =
-    !onlySoftGovtVolunteer &&
-    signals.positiveSignals.length === 0 &&
-    signals.negativeSignals.length > 0 &&
-    heuristicBase.score <= 20;
-
-  if (obviousNonOrganizer) {
+  if (obviousNonOrganizer && !options.classificationOverride) {
     return {
       ...heuristicBase,
       id: baseId,
@@ -2686,6 +2852,12 @@ export async function classifyWebsite(
       providerUsed: "heuristic",
       processedAt: now,
     };
+  }
+
+  if (fallbackPlan.length === 0 && !options.classificationOverride) {
+    if (options.requireSuccessfulAi) throw new Error("No AI target configured for an AI-eligible website");
+    return { ...heuristicBase, id: baseId, upcomingEvents: scrape.upcomingEvents,
+      providerUsed: "heuristic", processedAt: now };
   }
 
   const prompt = buildLLMPrompt(scrape, signals);
@@ -2720,7 +2892,7 @@ export async function classifyWebsite(
       },
       scrape,
       signals,
-      { mode: "llm", quoteVerified }
+      { mode: "llm", quoteVerified, evidenceQuote }
     );
 
     return {
@@ -2752,13 +2924,28 @@ export async function classifyWebsite(
     };
   }
 
+  if (options.classificationOverride) {
+    return mergeLLMResult(options.classificationOverride.classification, options.classificationOverride.providerLabel);
+  }
+
   const runClassify = async (): Promise<AnalyzedRow> => {
     try {
       const res = await runWithModelFallback(fallbackPlan, (target) =>
-        invokeClassificationTarget(target, prompt)
+        invokeClassificationTarget(target, prompt, options.beforeProviderRequest
+          ? () => options.beforeProviderRequest!(target, prompt) : undefined), {
+          beforeAttempt: (target) => options.beforeTarget?.(target, prompt) ?? Promise.resolve(),
+          afterAttempt: (target, result) => options.afterTarget?.(target, {
+            ok: result.ok, latencyMs: result.latencyMs, error: result.error,
+            status: result.status, geminiError: result.geminiError,
+            inputTokens: result.value?.usage?.inputTokens,
+            outputTokens: result.value?.usage?.outputTokens,
+          }) ?? Promise.resolve(),
+        }
       );
-      return mergeLLMResult(res.value, `${res.provider} (${res.model})`, res.fallbackFrom);
+      return mergeLLMResult(res.value.classification, `${res.provider} (${res.value.actualModel ?? res.model})`, res.fallbackFrom);
     } catch (err) {
+      if (err instanceof ProviderBudgetError || (err instanceof GeminiRequestError && err.category !== "INVALID_MODEL_OUTPUT")) throw err;
+      if (options.requireSuccessfulAi) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       const reason = msg === "no key" ? "no key" : classifyFailureKind(msg);
       return {
@@ -2773,7 +2960,6 @@ export async function classifyWebsite(
   };
 
   const lead = fallbackPlan[0]?.provider;
-  if (lead === "gemini") return geminiGate(runClassify);
   if (lead === "groq") return groqGate(runClassify);
   return otherGate(runClassify);
 }

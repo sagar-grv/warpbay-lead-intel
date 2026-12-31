@@ -2,21 +2,35 @@
 
 import { useMemo } from "react";
 import { BarChart3 } from "lucide-react";
-import { AnalyzedRow } from "@/lib/types";
+import type { ClassificationSummary } from "@/lib/types";
 
 interface ScoreChartProps {
-  rows: AnalyzedRow[];
+  summary?: ClassificationSummary;
+  submitted: number;
+  processed: number;
+  successful?: number;
+  confirmed?: number;
+  failed?: number;
   onFilterSelect?: (tier: "all" | "organizers" | "hybrid" | "agencies" | "dead") => void;
 }
 
-export function ScoreChart({ rows, onFilterSelect }: ScoreChartProps) {
+export function ScoreChart({ summary, submitted, processed, successful, confirmed, failed, onFilterSelect }: ScoreChartProps) {
+  const total = summary?.scoreBands.reduce((sum, count) => sum + count, 0) ?? 0;
+  const jobCounts = [
+    { label: "Submitted", count: submitted },
+    { label: "Processed", count: processed },
+    { label: "Succeeded", count: successful },
+    { label: "Confirmed", count: confirmed },
+    { label: "Failed or unavailable", count: failed },
+  ];
   const buckets = useMemo(() => {
+    if (!summary) return [];
     const defs = [
       {
         label: "80–100",
         sub: "Strong Org",
         tier: "organizers" as const,
-        count: rows.filter((r) => r.score >= 80).length,
+        count: summary.scoreBands[0],
         bar: "from-emerald-400 to-cyan-400",
         text: "text-emerald-300",
       },
@@ -24,7 +38,7 @@ export function ScoreChart({ rows, onFilterSelect }: ScoreChartProps) {
         label: "70–79",
         sub: "Likely Org",
         tier: "organizers" as const,
-        count: rows.filter((r) => r.score >= 70 && r.score < 80).length,
+        count: summary.scoreBands[1],
         bar: "from-emerald-500/80 to-teal-400/80",
         text: "text-emerald-300/90",
       },
@@ -32,7 +46,7 @@ export function ScoreChart({ rows, onFilterSelect }: ScoreChartProps) {
         label: "50–69",
         sub: "Hybrid / Review",
         tier: "hybrid" as const,
-        count: rows.filter((r) => r.score >= 50 && r.score < 70).length,
+        count: summary.scoreBands[2],
         bar: "from-amber-400 to-orange-400",
         text: "text-amber-200",
       },
@@ -40,15 +54,15 @@ export function ScoreChart({ rows, onFilterSelect }: ScoreChartProps) {
         label: "20–49",
         sub: "Agency / Supp.",
         tier: "agencies" as const,
-        count: rows.filter((r) => r.score >= 20 && r.score < 50).length,
+        count: summary.scoreBands[3],
         bar: "from-slate-400 to-slate-500",
         text: "text-slate-300",
       },
       {
         label: "0–19",
-        sub: "Dead / Unrel.",
+        sub: "Not organiser",
         tier: "dead" as const,
-        count: rows.filter((r) => r.score < 20).length,
+        count: summary.scoreBands[4],
         bar: "from-rose-400 to-rose-600",
         text: "text-rose-300",
       },
@@ -56,64 +70,46 @@ export function ScoreChart({ rows, onFilterSelect }: ScoreChartProps) {
     const max = Math.max(1, ...defs.map((d) => d.count));
     return defs.map((d) => ({
       ...d,
-      pct: Math.round((d.count / Math.max(rows.length, 1)) * 100),
+      pct: Math.round((d.count / Math.max(total, 1)) * 100),
       widthPct: d.count > 0 ? Math.max(6, Math.round((d.count / max) * 100)) : 0,
     }));
-  }, [rows]);
-
-  if (rows.length === 0) return null;
-
-  const avgScore = Math.round(
-    rows.reduce((s, r) => s + r.score, 0) / Math.max(rows.length, 1)
-  );
-  const quoteVerifiedCount = rows.filter((r) => r.quoteVerified).length;
+  }, [summary, total]);
 
   return (
-    <section className="glass-card animate-float-in rounded-2xl px-4 py-3.5">
+    <section className="glass-card animate-float-in shrink-0 rounded-2xl px-4 py-3.5" aria-label="Screening job summary">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <BarChart3 className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
           <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
-            Score Distribution
+            {summary ? "Score Distribution" : "Job Summary"}
           </h3>
         </div>
-        <div className="flex items-center gap-3 font-mono text-[11px] text-ink-dim tabular-nums">
-          <span>
-            Avg <strong className="text-ink">{avgScore}</strong>
-          </span>
-          {quoteVerifiedCount > 0 && (
-            <span className="text-emerald-400">
-              {quoteVerifiedCount} quote-verified
-            </span>
-          )}
+        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-ink-dim">
+          <span>Full job{summary && " · " + total.toLocaleString() + " scored business results"}</span>
+          {summary && jobCounts.filter(({ label, count }) => label !== "Confirmed" && count !== undefined).map(({ label, count }) => (
+            <span key={label}>{label} <strong className="text-ink">{count?.toLocaleString()}</strong></span>
+          ))}
         </div>
       </div>
-
-      <div className="grid gap-2 sm:grid-cols-5">
-        {buckets.map((b, idx) => (
-          <button
-            key={b.label}
-            type="button"
-            onClick={() => onFilterSelect?.(b.tier)}
-            className={`btn-tactile animate-float-in stagger-${idx + 1} group rounded-xl border border-border-subtle bg-canvas/45 px-3 py-2 text-left hover:border-border hover:bg-surface-elevated/80`}
-          >
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+        {!summary && jobCounts.map(({ label, count }) => (
+          <div key={label} className="rounded-xl border border-border-subtle bg-canvas/45 px-3 py-2">
+            <div className="text-[11px] text-ink-muted">{label}</div>
+            <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-ink">{count?.toLocaleString() ?? "—"}</div>
+          </div>
+        ))}
+        {buckets.map((bucket) => (
+          <button key={bucket.label} type="button" onClick={() => onFilterSelect?.(bucket.tier)}
+            className="btn-tactile rounded-xl border border-border-subtle bg-canvas/45 px-3 py-2 text-left hover:border-border hover:bg-surface-elevated/80">
             <div className="flex items-baseline justify-between gap-2">
-              <span className="font-mono text-[11px] font-semibold text-ink tabular-nums">
-                {b.label}
-              </span>
-              <span className={`font-mono text-sm font-semibold tabular-nums ${b.text}`}>
-                {b.count}
-              </span>
+              <span className="font-mono text-[11px] font-semibold text-ink tabular-nums">{bucket.label}</span>
+              <span className={"font-mono text-sm font-semibold tabular-nums " + bucket.text}>{bucket.count.toLocaleString()}</span>
             </div>
             <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
-              <div
-                className={`h-full w-full origin-left rounded-full bg-gradient-to-r ${b.bar} transition-transform duration-300 ease-out`}
-                style={{ transform: `scaleX(${b.widthPct / 100})` }}
-              />
+              <div className={"h-full origin-left rounded-full bg-gradient-to-r " + bucket.bar} style={{ width: bucket.widthPct + "%" }} />
             </div>
             <div className="mt-1 flex items-center justify-between text-[10px] text-ink-dim">
-              <span>{b.sub}</span>
-              <span className="font-mono tabular-nums">{b.pct}%</span>
+              <span>{bucket.sub}</span><span className="font-mono tabular-nums">{bucket.pct}%</span>
             </div>
           </button>
         ))}

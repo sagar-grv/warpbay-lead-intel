@@ -12,6 +12,13 @@ interface SettingsModalProps {
   envKeys: { gemini: boolean; groq: boolean; nvidia?: boolean; openrouter: boolean };
   authState?: { authRequired: boolean; authConfigured: boolean; reviewerUnlocked: boolean };
   onAuthChange?: () => void;
+  activeJobId?: string;
+}
+
+interface JobAiUsage {
+  models: Array<{ provider: string; model: string; callsMinute: number; callsDay: number }>;
+  appLimitRpm: number;
+  providerLimitRpm: number;
 }
 
 export function SettingsModal({
@@ -22,6 +29,7 @@ export function SettingsModal({
   envKeys,
   authState,
   onAuthChange,
+  activeJobId,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<LLMConfig>(config);
   const [testing, setTesting] = useState<"gemini" | "groq" | "nvidia" | "openrouter" | null>(null);
@@ -29,6 +37,8 @@ export function SettingsModal({
   const [passcode, setPasscode] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
   const [authMsg, setAuthMsg] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [jobUsage, setJobUsage] = useState<JobAiUsage | null>(null);
+  const [usageError, setUsageError] = useState("");
 
   // Sync draft whenever the modal opens or saved config finishes loading from localStorage
   useEffect(() => {
@@ -46,6 +56,25 @@ export function SettingsModal({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open || !activeJobId) return;
+    const controller = new AbortController();
+    setJobUsage(null);
+    setUsageError("");
+    const load = () => {
+      fetch(`/api/jobs/${activeJobId}/ai-usage`, { cache: "no-store", signal: controller.signal })
+        .then(async (response) => {
+          if (!response.ok) throw new Error(`Usage unavailable (HTTP ${response.status})`);
+          return response.json() as Promise<JobAiUsage>;
+        })
+        .then((data) => { setJobUsage(data); setUsageError(""); })
+        .catch((error) => { if (!controller.signal.aborted) setUsageError(error instanceof Error ? error.message : "Usage unavailable"); });
+    };
+    load();
+    const timer = window.setInterval(load, 30_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [open, activeJobId]);
 
   if (!open) return null;
 
@@ -154,7 +183,7 @@ export function SettingsModal({
           <div className="flex items-center gap-2.5">
             <KeyRound className="h-4 w-4 text-accent" aria-hidden="true" />
             <h2 id="settings-modal-title" className="text-sm font-semibold text-ink">
-              Free LLM &amp; Provider Settings
+              AI provider settings
             </h2>
           </div>
           <button
@@ -172,8 +201,9 @@ export function SettingsModal({
             <div className="flex items-start gap-2">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
               <span>
-                Keys stay in your browser&apos;s local storage and are sent only to your own API route.
-                Without any key or reviewer passcode, the platform runs 100% free in{" "}
+                Enter a provider key and choose its model here. For signed-in jobs, the key is sent to the backend
+                when you create a job and stored encrypted for its background work. Settings keys stay in memory
+                during your session. If no provider key is available, the platform uses{" "}
                 <strong className="text-ink">Heuristic Mode</strong>.
               </span>
             </div>
@@ -201,14 +231,13 @@ export function SettingsModal({
                   ? "Unlocked (Server AI)"
                   : authState?.authConfigured
                   ? "Locked · Heuristic/BYOK"
-                  : "Open (quota & rate limited)"}
+                  : "Open (rate limited)"}
               </span>
             </div>
 
             {!authState?.authConfigured ? (
               <p className="text-[11px] leading-relaxed text-ink-muted">
-                No passcode is currently set — server AI is open to all visitors within daily/monthly
-                quota and burst rate limits.
+                No passcode is currently set — server AI is available to signed-in users within burst rate limits.
               </p>
             ) : authState?.reviewerUnlocked ? (
               <button
@@ -260,23 +289,47 @@ export function SettingsModal({
               onChange={(e) => setDraft({ ...draft, provider: e.target.value as LLMProvider })}
               className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-2 text-sm text-ink focus:border-accent"
             >
-              <option value="auto">Auto (Round-robin Groq/Gemini → NVIDIA → OpenRouter → Heuristic)</option>
+              <option value="auto">Auto (Gemini business classification)</option>
               <option value="groq">Groq first (auto-fallback to other models/providers)</option>
-              <option value="gemini">Google Gemini first (auto-fallback to other models/providers)</option>
+              <option value="gemini">Google Gemini (business classification)</option>
               <option value="nvidia">NVIDIA NIM first (auto-fallback to other models/providers)</option>
               <option value="openrouter">OpenRouter first (auto-fallback to other models/providers)</option>
-              <option value="heuristic">Heuristic Only (Zero API Key / Fastest / $0)</option>
+              <option value="heuristic">Legacy heuristic (no AI)</option>
             </select>
           </div>
+
+          {activeJobId && (
+            <section className="rounded-lg border border-border-subtle bg-canvas/50 p-3.5" aria-label="AI usage for current job">
+              <h3 className="text-xs font-semibold text-ink">AI activity · current job</h3>
+              <p className="mt-1 text-[11px] text-ink-muted">
+                Calls recorded by this app for models this job actually used. Provider-wide remaining quota and free or paid tier cannot be read from a Gemini API key.
+              </p>
+              {jobUsage ? (
+                <>
+                  <p className="mt-2 text-[11px] text-ink-muted">App pacing: up to {jobUsage.appLimitRpm} AI calls/min across all jobs; {jobUsage.providerLimitRpm}/min per provider.</p>
+                  {jobUsage.models.length ? (
+                    <div className="mt-2 space-y-1.5">
+                      {jobUsage.models.map((entry) => (
+                        <div key={`${entry.provider}:${entry.model}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface-elevated px-2.5 py-1.5 text-[11px]">
+                          <span className="font-mono text-ink">{entry.provider} · {entry.model}</span>
+                          <span className="text-ink-muted">{entry.callsMinute} last minute · {entry.callsDay} last 24 hours</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : <p className="mt-2 text-[11px] text-ink-dim">No AI calls recorded for this job in the last 24 hours.</p>}
+                </>
+              ) : <p className="mt-2 text-[11px] text-ink-dim">{usageError || "Loading activity…"}</p>}
+            </section>
+          )}
 
           {/* Gemini */}
           <div className="space-y-2 rounded-lg border border-border-subtle bg-canvas/50 p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-ink">
                 Google Gemini API (Recommended Free Tier)
-                {envKeys.gemini && (
+                {(draft.geminiApiKey?.trim() || envKeys.gemini) && (
                   <span className="ml-2 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
-                    env configured
+                    {draft.geminiApiKey?.trim() ? "Settings key" : "Server key fallback"}
                   </span>
                 )}
               </span>
@@ -306,6 +359,9 @@ export function SettingsModal({
                 {testing === "gemini" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Test"}
               </button>
             </div>
+            <p className="text-[11px] text-ink-muted">
+              New Gemini jobs use the key saved here. Leave this field blank to use the server key if configured.
+            </p>
             {testResult.gemini && (
               <p
                 className={`flex items-center gap-1.5 text-[11px] ${

@@ -84,6 +84,65 @@ export interface AddressCandidate {
   isBranchLabel?: boolean;
 }
 
+export interface EvidencePage {
+  sourceId: string;
+  sourceUrl: string;
+  pageTitle: string;
+  description: string;
+  headings: string[];
+  snippets: string[];
+  links: Array<{ text: string; url: string; context: string; external: boolean }>;
+}
+
+export type BusinessDecision = "CONFIRMED_ORGANISER" | "NEEDS_REVIEW" | "NOT_ORGANISER" | "INSUFFICIENT_EVIDENCE";
+export type EventActivity = "upcoming_within_12_months" | "upcoming_beyond_12_months" | "historical_only" | "stale" | "unknown";
+export interface GroundedCitation { sourceId: string; sourceUrl: string; evidenceQuote: string }
+export interface GroundedEvent extends GroundedCitation {
+  name: string;
+  role: string;
+  eventType: string;
+  date: string | null;
+  venue: string | null;
+}
+
+export interface ClassificationDecisionRecord {
+  source: "gemini" | "technical";
+  model: string | null;
+  promptVersion: string;
+  classificationVersion: string;
+  mode: "single" | "batch" | "technical";
+  proposedDecision: BusinessDecision | null;
+  proposedScore: number | null;
+  acceptedDecision: BusinessDecision;
+  acceptedScore: number | null;
+  validation: "verified" | "failed" | "not_applicable";
+  ownership: boolean | null;
+  confidence: "low" | "medium" | "high" | null;
+  businessType: string;
+  targetMarketFit: "relevant" | "irrelevant" | "uncertain" | null;
+  alsoProvidesServices: boolean | null;
+  explanation: string;
+  evidence: GroundedCitation[];
+  ownedEvents: GroundedEvent[];
+  freshness: EventActivity;
+  contactCompleteness: "complete" | "partial" | "missing";
+  incompleteCoverage: boolean;
+  retryReason?: string;
+  lastRejectedProposal?: { proposedDecision: BusinessDecision | null; proposedScore: number | null };
+}
+
+export interface ClassificationSummary {
+  scoreBands: [number, number, number, number, number];
+  gemini: number;
+  confirmed: number;
+  review: number;
+  negative: number;
+  insufficient: number;
+  blocked: number;
+  unavailable: number;
+  technical: number;
+}
+
 export interface ScrapeResult {
   inputUrl: string;
   normalizedUrl: string;
@@ -106,6 +165,9 @@ export interface ScrapeResult {
   jsonLdCountry: string;
   upcomingEvents: UpcomingEventInfo[];
   pagesCrawled: string[];
+  externalPageContext?: string[];
+  evidencePages?: EvidencePage[];
+  incompleteEvidence?: boolean;
   emails: string[];
   footerEmails: string[];
   phones: string[];
@@ -165,6 +227,7 @@ export interface AnalyzedRow {
   providerUsed: string;
   evidenceQuote?: string;
   quoteVerified?: boolean;
+  classification?: ClassificationDecisionRecord;
   upcomingEvents?: UpcomingEventInfo[];
   fallbackReason?: string;
   processedAt: string;
@@ -189,9 +252,33 @@ export interface BatchJob {
   totalUrls: number;
   duplicatesRemoved: number;
   processedCount: number;
-  status: "idle" | "running" | "completed" | "paused";
+  status: "idle" | "running" | "completed" | "paused" | "cancelled";
   provider: LLMProvider;
   depth?: CrawlDepth;
   urls: string[];
   results: AnalyzedRow[];
+  remote?: boolean;
+  failedCount?: number;
+  retryableCount?: number;
+  completedCount?: number;
+  resultCount?: number;
+  organizerCount?: number;
+  hybridCount?: number;
+  agencyCount?: number;
+  lowScoreCount?: number;
+  insufficientCount?: number;
+  mismatchCount?: number;
+  failedResultCount?: number;
+  retryCount?: number;
+  scrapingCount?: number;
+  classifyingCount?: number;
+  awaitingClassificationCount?: number;
+  screeningMetrics?: { fresh: number; cached: number; successful: number; blocked: number; recent: number; heuristic?: number; ai?: number; unavailable?: number; technical?: number };
+  successfullyScrapedCount?: number;
+  providerPausedCount?: number;
+  classificationSummary?: ClassificationSummary;
+  geminiPause?: { category: string; retryAt: string | null; probe: boolean } | null;
+  providerRateLimitedCount?: number;
+  providerConfigurationErrors?: number;
+  upcomingEventsCount?: number;
 }

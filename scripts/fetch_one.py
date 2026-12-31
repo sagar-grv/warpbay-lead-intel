@@ -1,5 +1,5 @@
 """Single-URL Chrome TLS impersonation fetcher for Next.js scraper fallback.
-Validates DNS and IP safety before the initial request AND on every redirect hop.
+Validates and pins a public DNS address before each request and redirect hop.
 """
 import ipaddress
 import json
@@ -9,6 +9,7 @@ from urllib.parse import urljoin, urlparse
 
 try:
     from curl_cffi import requests as cffi_requests
+    from curl_cffi import CurlOpt
 except ImportError:
     print(json.dumps({"ok": False, "error": "curl_cffi not installed"}))
     sys.exit(0)
@@ -23,6 +24,8 @@ def is_safe_public_url(target_url: str) -> tuple[bool, str]:
     host = parsed.hostname.lower().rstrip(".")
     if host in ("localhost", "localhost.localdomain", "metadata.google.internal", "metadata"):
         return False, "blocked local hostname"
+    if host.endswith((".localhost", ".local", ".internal")):
+        return False, "blocked local hostname"
     try:
         infos = socket.getaddrinfo(host, None)
         if not infos:
@@ -31,9 +34,10 @@ def is_safe_public_url(target_url: str) -> tuple[bool, str]:
             ip = ipaddress.ip_address(info[4][0])
             if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
                 return False, "blocked private ip"
+        return True, infos[0][4][0]
     except Exception as exc:
         return False, str(exc)[:120]
-    return True, ""
+
 
 
 if len(sys.argv) < 2:
@@ -45,12 +49,23 @@ timeout = float(sys.argv[2]) if len(sys.argv) >= 3 else 10.0
 
 try:
     for hop in range(MAX_REDIRECTS + 1):
-        safe, reason = is_safe_public_url(current_url)
+        safe, address = is_safe_public_url(current_url)
         if not safe:
-            print(json.dumps({"ok": False, "error": reason}))
+            print(json.dumps({"ok": False, "error": address}))
             sys.exit(0)
 
-        r = cffi_requests.get(current_url, impersonate="chrome", timeout=timeout, allow_redirects=False)
+        parsed = urlparse(current_url)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        pinned_address = f"[{address}]" if ":" in address else address
+        resolution = f"{parsed.hostname}:{port}:{pinned_address}"
+        with cffi_requests.Session(trust_env=False) as session:
+            r = session.get(
+                current_url,
+                impersonate="chrome",
+                timeout=timeout,
+                allow_redirects=False,
+                curl_options={CurlOpt.RESOLVE: [resolution]},
+            )
         if 300 <= r.status_code < 400:
             loc = r.headers.get("location")
             if not loc:

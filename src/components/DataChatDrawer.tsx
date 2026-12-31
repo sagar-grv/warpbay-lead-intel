@@ -189,7 +189,7 @@ export function DataChatDrawer({ open, onClose, rows, llmConfig }: DataChatDrawe
           }}
           className="border-t border-border-subtle p-3.5"
         >
-          <div className="flex items-center gap-2 rounded-xl border border-border bg-canvas/70 px-3 py-1.5 transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-violet-500/30">
+          <div className="flex items-center gap-2 rounded-xl border border-border bg-canvas/70 px-3 py-1.5 transition-colors focus-within:border-accent">
             <input
               type="text"
               name="chatQuestion"
@@ -198,7 +198,7 @@ export function DataChatDrawer({ open, onClose, rows, llmConfig }: DataChatDrawe
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask about scores, emails, cities…"
-              className="flex-1 bg-transparent py-1 text-xs text-ink placeholder:text-ink-dim focus-visible:shadow-none"
+              className="wb-focus-naked flex-1 border-0 bg-transparent py-1 text-xs text-ink placeholder:text-ink-dim"
             />
             <button
               type="submit"

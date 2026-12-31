@@ -1,0 +1,50 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: warpbay
+      POSTGRES_USER: warpbay
+      POSTGRES_PASSWORD: warpbay
+    ports:
+      - "5432:5432"
+    volumes:
+      - warpbay_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U warpbay -d warpbay"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      QUEUE_MODE: local
+      SCRAPE_CONCURRENCY: ${SCRAPE_CONCURRENCY:-10}
+      AI_CONCURRENCY: ${AI_CONCURRENCY:-3}
+      AI_GLOBAL_RPM: ${AI_GLOBAL_RPM:-130}
+      GEMINI_REQUEST_CONCURRENCY: ${GEMINI_REQUEST_CONCURRENCY:-5}
+      AI_BATCH_MAX_INPUT_TOKENS: ${AI_BATCH_MAX_INPUT_TOKENS:-8000}
+      AI_BATCH_MAX_OUTPUT_TOKENS: ${AI_BATCH_MAX_OUTPUT_TOKENS:-8000}
+      SITE_HARD_TIMEOUT_MS: ${SITE_HARD_TIMEOUT_MS:-0}
+      MAX_SUBPAGE_CONCURRENCY: ${MAX_SUBPAGE_CONCURRENCY:-4}
+      PYTHON_FALLBACK_CONCURRENCY: ${PYTHON_FALLBACK_CONCURRENCY:-2}
+      EVIDENCE_PAGE_RANKING: ${EVIDENCE_PAGE_RANKING:-false}
+      CLASSIFICATION_BACKLOG_HIGH: ${CLASSIFICATION_BACKLOG_HIGH:-0}
+      NODE_ENV: development
+      DATABASE_URL: postgres://warpbay:warpbay@db:5432/warpbay
+      BACKEND_API_SECRET: ${BACKEND_API_SECRET:?Set BACKEND_API_SECRET in .env}
+      JOB_CREDENTIAL_KEY: ${JOB_CREDENTIAL_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-flash-lite-latest}
+      GEMINI_RPM: ${GEMINI_RPM:-15}
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  warpbay_pgdata:

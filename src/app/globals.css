@@ -11,40 +11,42 @@
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
   /* WarpBay Light Theme */
-  --wb-sidebar: #f6f5fa;
-  --wb-canvas: #faf9fd;
+  --wb-sidebar: #f4f2f8;
+  --wb-canvas: #f8f7fb;
   --wb-surface: #ffffff;
-  --wb-elevated: #f1eff8;
-  --wb-border: #e3e0ee;
-  --wb-border-subtle: #eceaf4;
-  --wb-ink: #171525;
-  --wb-ink-muted: #5a5670;
-  --wb-ink-dim: #736f88;
-  --wb-violet: #7c3aed;
-  --wb-violet-strong: #6d28d9;
-  --wb-selected: #ebe4fb;
+  --wb-elevated: #f0edf6;
+  --wb-border: #e0dce9;
+  --wb-border-subtle: #ece9f1;
+  --wb-ink: #201b2b;
+  --wb-ink-muted: #625b71;
+  --wb-ink-dim: #777084;
+  --wb-violet: #7544c8;
+  --wb-violet-strong: #6938bb;
+  --wb-focus: #6b3fc1;
+  --wb-selected: #eae3f8;
   --wb-highlight: rgba(255, 255, 255, 0.85);
-  --wb-glow: rgba(124, 58, 237, 0.06);
+  --wb-glow: rgba(117, 68, 200, 0.035);
 }
 
 .dark {
   color-scheme: dark;
 
   /* WarpBay Obsidian & Violet */
-  --wb-sidebar: #0d0c13;
-  --wb-canvas: #111018;
-  --wb-surface: #181721;
-  --wb-elevated: #211f2d;
-  --wb-border: #2c2a3a;
-  --wb-border-subtle: #22202f;
-  --wb-ink: #f4f4f7;
-  --wb-ink-muted: #a6a3b8;
-  --wb-ink-dim: #7b7790;
-  --wb-violet: #a855f7;
-  --wb-violet-strong: #8b5cf6;
-  --wb-selected: #231c36;
+  --wb-sidebar: #100f16;
+  --wb-canvas: #14121b;
+  --wb-surface: #1c1a25;
+  --wb-elevated: #272432;
+  --wb-border: #353142;
+  --wb-border-subtle: #292633;
+  --wb-ink: #f4f1f8;
+  --wb-ink-muted: #b2aabf;
+  --wb-ink-dim: #898197;
+  --wb-violet: #b896f2;
+  --wb-violet-strong: #8555d3;
+  --wb-focus: #b896f2;
+  --wb-selected: #2a203d;
   --wb-highlight: rgba(255, 255, 255, 0.055);
-  --wb-glow: rgba(139, 92, 246, 0.11);
+  --wb-glow: rgba(147, 107, 208, 0.065);
 }
 
 @layer base {
@@ -64,8 +66,7 @@
   body {
     background-color: var(--wb-canvas);
     background-image:
-      radial-gradient(64rem 34rem at 18% -8%, var(--wb-glow), transparent 60%),
-      radial-gradient(48rem 28rem at 92% -10%, rgba(52, 211, 153, 0.045), transparent 62%);
+      radial-gradient(72rem 38rem at 12% -16%, var(--wb-glow), transparent 67%);
     background-repeat: no-repeat;
     color: var(--wb-ink);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
@@ -98,14 +99,26 @@
     touch-action: manipulation;
   }
 
-  /* Accessible focus-visible indicator everywhere */
+  /* One clear focus edge on form controls; no stacked browser/Tailwind rings. */
+  input:not([type="checkbox"]):not([type="radio"]):focus,
+  select:focus,
+  textarea:focus {
+    outline: none;
+    border-color: var(--wb-focus);
+    box-shadow: inset 0 0 0 1px var(--wb-focus);
+  }
+
+  input.wb-focus-naked:focus {
+    border-color: transparent;
+    box-shadow: none;
+  }
+
   button:focus-visible,
   a:focus-visible,
-  input:focus-visible,
-  select:focus-visible,
-  textarea:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 2px var(--wb-canvas), 0 0 0 4px rgba(168, 85, 247, 0.65);
+  input[type="checkbox"]:focus-visible,
+  input[type="radio"]:focus-visible {
+    outline: 2px solid var(--wb-focus);
+    outline-offset: 2px;
   }
 
   * {
@@ -138,8 +151,8 @@
   border: 1px solid var(--wb-border);
   box-shadow:
     inset 0 1px 0 0 var(--wb-highlight),
-    0 14px 32px -22px rgba(0, 0, 0, 0.55);
-  transition: border-color 180ms ease-out, transform 200ms var(--ease-out), box-shadow 200ms ease-out;
+    0 16px 36px -28px rgba(17, 12, 28, 0.52);
+  transition: border-color 180ms ease-out, box-shadow 200ms ease-out;
 }
 
 .glass-card {
@@ -147,7 +160,7 @@
   border: 1px solid var(--wb-border);
   box-shadow:
     inset 0 1px 0 0 var(--wb-highlight),
-    0 12px 30px -20px rgba(0, 0, 0, 0.48);
+    0 16px 36px -28px rgba(17, 12, 28, 0.5);
 }
 
 .glass-panel {
@@ -160,17 +173,29 @@
 }
 
 .wb-chrome {
-  background-color: color-mix(in srgb, var(--wb-canvas) 82%, transparent);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  background-color: color-mix(in srgb, var(--wb-canvas) 92%, transparent);
+  backdrop-filter: blur(12px) saturate(125%);
+  -webkit-backdrop-filter: blur(12px) saturate(125%);
+}
+
+.wb-auth-aside {
+  background:
+    radial-gradient(42rem 34rem at -20% 115%, rgba(118, 74, 188, 0.15), transparent 70%),
+    #100f17;
+}
+
+.wb-nav-active {
+  background-color: var(--wb-selected);
+  box-shadow: inset 2px 0 0 var(--wb-violet);
+  color: var(--wb-ink);
 }
 
 .wb-btn-primary {
-  background: linear-gradient(180deg, #9333ea 0%, var(--wb-violet-strong) 100%);
+  background: linear-gradient(180deg, #8755d5 0%, var(--wb-violet-strong) 100%);
   color: #ffffff;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.2),
-    0 6px 18px -6px rgba(139, 92, 246, 0.6);
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 8px 20px -13px rgba(96, 48, 167, 0.68);
   transition:
     background-color 160ms ease-out,
     filter 160ms ease-out,
@@ -180,7 +205,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .wb-btn-primary:hover:not(:disabled) {
-    filter: brightness(1.08);
+    filter: brightness(1.06);
   }
   .wb-card-interactive:hover {
     border-color: color-mix(in srgb, var(--wb-violet) 40%, var(--wb-border));

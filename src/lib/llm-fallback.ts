@@ -1,3 +1,4 @@
+import { GeminiRequestError } from "./gemini-errors";
 import type { LLMConfig } from "./types";
 
 export type ConcreteProvider = "groq" | "gemini" | "nvidia" | "openrouter";
@@ -14,6 +15,14 @@ export interface FallbackResult<T> {
   model: string;
   attempts: number;
   fallbackFrom?: string;
+}
+
+export class ProviderBudgetError extends Error {
+  readonly retryAfterMs: number;
+  constructor(message: string, retryAfterMs = 0) {
+    super(message);
+    this.retryAfterMs = retryAfterMs;
+  }
 }
 
 export const MODEL_POOLS: Record<ConcreteProvider, string[]> = {
@@ -146,7 +155,11 @@ export function buildFallbackPlan(
  */
 export async function runWithModelFallback<T>(
   targets: ModelTarget[],
-  invoke: (target: ModelTarget) => Promise<T>
+  invoke: (target: ModelTarget) => Promise<T>,
+  hooks: {
+    beforeAttempt?: (target: ModelTarget) => Promise<void>;
+    afterAttempt?: (target: ModelTarget, result: { ok: boolean; latencyMs: number; error?: string; status?: number; geminiError?: GeminiRequestError; value?: T }) => Promise<void>;
+  } = {}
 ): Promise<FallbackResult<T>> {
   if (targets.length === 0) {
     throw new Error("no key");
@@ -162,8 +175,10 @@ export async function runWithModelFallback<T>(
   let attempts = 0;
   let firstFailure: string | undefined;
   let lastError: Error | null = null;
+  let geminiFailure: GeminiRequestError | undefined;
   const failedReasons: string[] = [];
   const failedProvidersInRun = new Set<ConcreteProvider>();
+  let capacityBlocked: ProviderBudgetError | undefined;
 
   for (const target of candidates) {
     if (failedProvidersInRun.has(target.provider)) continue;
@@ -172,8 +187,11 @@ export async function runWithModelFallback<T>(
     }
 
     attempts++;
+    const started = Date.now();
     try {
+      await hooks.beforeAttempt?.(target);
       const value = await invoke(target);
+      await hooks.afterAttempt?.(target, { ok: true, latencyMs: Date.now() - started, value }).catch(() => {});
       return {
         value,
         provider: target.provider,
@@ -182,7 +200,21 @@ export async function runWithModelFallback<T>(
         fallbackFrom: attempts > 1 ? firstFailure : undefined,
       };
     } catch (err) {
+      if (err instanceof ProviderBudgetError) {
+        if (!capacityBlocked || err.retryAfterMs < capacityBlocked.retryAfterMs) capacityBlocked = err;
+        failedProvidersInRun.add(target.provider);
+        continue;
+      }
+      if (err instanceof GeminiRequestError) {
+        geminiFailure = err;
+        failedProvidersInRun.add(target.provider);
+        if (err.attempted) await hooks.afterAttempt?.(target, { ok: false, latencyMs: Date.now() - started,
+          error: err.message, status: err.status, geminiError: err }).catch(() => {});
+        firstFailure ??= "gemini provider response";
+        continue;
+      }
       const msg = err instanceof Error ? err.message : String(err);
+      await hooks.afterAttempt?.(target, { ok: false, latencyMs: Date.now() - started, error: msg }).catch(() => {});
       const kind = recordFailure(target, msg);
       if (kind === "auth") {
         failedProvidersInRun.add(target.provider);
@@ -196,9 +228,12 @@ export async function runWithModelFallback<T>(
     }
   }
 
+  if (geminiFailure) throw geminiFailure;
   if (failedReasons.length > 0) {
+    if (capacityBlocked) throw capacityBlocked;
     const summaryErr = new Error(`All LLM targets failed: ${failedReasons.slice(0, 4).join(" -> ")}`);
     throw summaryErr;
   }
+  if (capacityBlocked) throw capacityBlocked;
   throw lastError ?? new Error(firstFailure || "All models failed");
 }

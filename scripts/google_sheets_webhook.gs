@@ -52,8 +52,19 @@ function doPost(e) {
         .setMimeType(ContentService.MimeType.JSON);
     }
 
-    sheet.clearContents();
-    sheet.getRange(1, 1, values.length, values[0].length).setValues(values);
+    // Partition mode writes deterministic ranges so retries overwrite the same cells.
+    // Legacy requests without partitionIndex keep their original replace-all behavior.
+    if (Number.isInteger(payload.partitionIndex) && payload.partitionIndex >= 0 &&
+        Number.isInteger(payload.partitionSize) && payload.partitionSize > 0 && payload.jobId) {
+      sheet.getRange(1, 1, 1, values[0].length).setValues([values[0]]);
+      if (values.length > 1) {
+        var startRow = 2 + payload.partitionIndex * payload.partitionSize;
+        sheet.getRange(startRow, 1, values.length - 1, values[0].length).setValues(values.slice(1));
+      }
+    } else {
+      sheet.clearContents();
+      sheet.getRange(1, 1, values.length, values[0].length).setValues(values);
+    }
     sheet.setFrozenRows(1);
 
     return ContentService

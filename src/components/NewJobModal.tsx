@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Play, Upload, X } from "lucide-react";
+import { Loader2, Play, Upload, X } from "lucide-react";
 import { SAMPLE_URLS } from "@/lib/sample-data";
 import { CrawlDepth } from "@/lib/types";
 import { parseAndDedupeUrls } from "@/lib/url-utils";
 
 interface NewJobModalProps {
   open: boolean;
+  serverManaged?: boolean;
   onClose: () => void;
   rawInput: string;
   setRawInput: (v: string) => void;
@@ -21,7 +22,7 @@ interface NewJobModalProps {
   setConcurrency: (v: number) => void;
   useCache: boolean;
   setUseCache: (v: boolean) => void;
-  onStart: () => void;
+  onStart: () => Promise<{ ok: boolean; error?: string }>;
 }
 
 const DEPTH_OPTIONS: Array<{
@@ -50,6 +51,7 @@ const DEPTH_OPTIONS: Array<{
 
 export function NewJobModal({
   open,
+  serverManaged = false,
   onClose,
   rawInput,
   setRawInput,
@@ -66,28 +68,70 @@ export function NewJobModal({
   onStart,
 }: NewJobModalProps) {
   const [dragging, setDragging] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
+  const submittedCount = useRef(0);
+  const submittingRef = useRef(false);
 
   const parsed = useMemo(() => parseAndDedupeUrls(rawInput), [rawInput]);
+
+  function closeModal() {
+    setSubmitError("");
+    setElapsedSeconds(0);
+    onClose();
+  }
 
   useEffect(() => {
     if (!open) return;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !submitting) closeModal();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, submitting]);
+
+  useEffect(() => {
+    if (!submitting) return;
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [submitting]);
 
   if (!open) return null;
 
   function handleFile(file: File) {
+    if (submittingRef.current) return;
     const reader = new FileReader();
     reader.onload = () => {
+      if (submittingRef.current) return;
       const content = String(reader.result || "");
       setRawInput(rawInput ? `${rawInput}\n${content}` : content);
     };
     reader.readAsText(file);
+  }
+
+  async function startScreening() {
+    if (submittingRef.current || parsed.urls.length === 0) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setSubmitError("");
+    setElapsedSeconds(0);
+    submittedCount.current = parsed.urls.length;
+    try {
+      const result = await onStart();
+      if (!result.ok) {
+        setSubmitError(result.error || "Could not create the job. Please try again.");
+        return;
+      }
+      closeModal();
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "Could not create the job. Please try again.");
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -96,8 +140,9 @@ export function NewJobModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="new-job-title"
+      aria-busy={submitting}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !submitting) closeModal();
       }}
     >
       <div
@@ -106,12 +151,13 @@ export function NewJobModal({
         }`}
         onDragOver={(e) => {
           e.preventDefault();
-          setDragging(true);
+          if (!submitting) setDragging(true);
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
+          if (submitting) return;
           const f = e.dataTransfer.files?.[0];
           if (f) handleFile(f);
         }}
@@ -122,12 +168,16 @@ export function NewJobModal({
               New screening job
             </h2>
             <p className="mt-0.5 text-xs text-ink-dim">
-              Paste URLs or drop a CSV/TXT file. Duplicates are automatically removed.
+              Paste URLs or upload a CSV/TXT file. Duplicate websites are screened once.
+              {parsed.unsupportedEmailCount > 0 && (
+                <span className="block">{parsed.unsupportedEmailCount} public mailbox addresses need a company website.</span>
+              )}
             </p>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={closeModal}
+            disabled={submitting}
             aria-label="Close new screening job modal"
             className="btn-tactile rounded-lg p-1.5 text-ink-muted hover:bg-surface-elevated hover:text-ink"
           >
@@ -142,6 +192,7 @@ export function NewJobModal({
             autoComplete="off"
             aria-label="Job name"
             value={batchName}
+            disabled={submitting}
             onChange={(e) => setBatchName(e.target.value)}
             placeholder="Job name (e.g. Meta benchmark v5)…"
             className="min-w-[200px] flex-1 rounded-lg border border-border bg-canvas px-3 py-2 text-xs text-ink focus:border-accent"
@@ -149,6 +200,7 @@ export function NewJobModal({
           <button
             type="button"
             onClick={() => setRawInput(SAMPLE_URLS)}
+            disabled={submitting}
             className="btn-tactile rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs font-medium text-ink-muted hover:border-accent hover:text-ink"
           >
             Load 15 samples
@@ -156,6 +208,7 @@ export function NewJobModal({
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
+            disabled={submitting}
             className="btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs font-medium text-ink-muted hover:border-accent hover:text-ink"
           >
             <Upload className="h-3.5 w-3.5" />
@@ -164,6 +217,7 @@ export function NewJobModal({
           <input
             ref={fileRef}
             type="file"
+            disabled={submitting}
             accept=".csv,.txt"
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -179,6 +233,7 @@ export function NewJobModal({
           aria-label="Website URLs to screen"
           spellCheck={false}
           value={rawInput}
+          disabled={submitting}
           onChange={(e) => setRawInput(e.target.value)}
           rows={7}
           placeholder={
@@ -205,6 +260,7 @@ export function NewJobModal({
                 <button
                   key={opt.value}
                   type="button"
+                  disabled={submitting}
                   onClick={() => setDepth(opt.value)}
                   className={`btn-tactile flex w-full items-start gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${
                     active
@@ -246,10 +302,12 @@ export function NewJobModal({
                 {parsed.duplicatesRemoved} duplicates removed
               </span>
             )}
+            {serverManaged ? <span className="text-ink-dim">Pacing, caching and AI batches are managed by the server.</span> : <>
             <label className="flex items-center gap-1.5 text-ink-muted">
               Chunk
               <select
                 value={chunkSize}
+                disabled={submitting}
                 onChange={(e) => setChunkSize(Number(e.target.value))}
                 className="rounded border border-border bg-canvas px-1.5 py-1 font-mono text-xs text-ink focus:border-accent"
               >
@@ -262,6 +320,7 @@ export function NewJobModal({
               Parallel
               <select
                 value={concurrency}
+                disabled={submitting}
                 onChange={(e) => setConcurrency(Number(e.target.value))}
                 className="rounded border border-border bg-canvas px-1.5 py-1 font-mono text-xs text-ink focus:border-accent"
               >
@@ -274,33 +333,41 @@ export function NewJobModal({
               <input
                 type="checkbox"
                 checked={useCache}
+                disabled={submitting}
                 onChange={(e) => setUseCache(e.target.checked)}
                 className="accent-violet-500"
               />
-              Use cache
+              Reuse existing results
             </label>
+            </>}
           </div>
         </div>
+
+        {submitting && (
+          <div role="status" className="mt-5 rounded-xl border border-violet-500/25 bg-violet-500/10 p-3 text-sm text-ink">
+            <div className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin text-violet-300" aria-hidden="true" /> Creating job for {submittedCount.current.toLocaleString()} URLs…</div>
+            <p className="mt-1 text-xs text-ink-muted">Waiting for the server to confirm that the job is saved. {elapsedSeconds >= 5 ? "Large uploads can take longer." : ""} <span aria-hidden="true">{Math.floor(elapsedSeconds / 60)}m {elapsedSeconds % 60}s elapsed</span></p>
+          </div>
+        )}
+        {submitError && <p role="alert" className="mt-5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-200">{submitError}</p>}
 
         <div className="mt-5 flex items-center justify-end gap-2 border-t border-border-subtle pt-4">
           <button
             type="button"
-            onClick={onClose}
+            onClick={closeModal}
+            disabled={submitting}
             className="btn-tactile rounded-lg px-4 py-2 text-xs font-medium text-ink-muted hover:bg-surface-elevated hover:text-ink"
           >
             Cancel
           </button>
           <button
             type="button"
-            disabled={parsed.urls.length === 0}
-            onClick={() => {
-              onClose();
-              onStart();
-            }}
+            disabled={parsed.urls.length === 0 || submitting}
+            onClick={() => void startScreening()}
             className="wb-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <Play className="h-3.5 w-3.5 fill-current" />
-            Start screening ({parsed.urls.length})
+            {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />}
+            {submitting ? "Creating job…" : `Start screening (${parsed.urls.length})`}
           </button>
         </div>
       </div>

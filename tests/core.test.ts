@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildCsv, buildTsvForSheets, escapeCsvCell } from "@/lib/export";
-import { isFailedOrBlockedRow, getRemainingUrls } from "@/lib/row-helpers";
+import { buildCsv, buildTsvForSheets, csvHeader, csvResultLine, escapeCsvCell, sortRowsByScore } from "@/lib/export";
+import { isFailedOrBlockedRow, getRemainingUrls, isLegacyBatchTransportError, markInterruptedLegacyJobs, prepareLegacyRetry } from "@/lib/row-helpers";
 import { cleanEmail, cleanPhone, sanitizeAddress } from "@/lib/scraper";
 import { isPrivateOrReservedIp, isSafeWebhookUrl } from "@/lib/url-safety";
 import { getDeduplicationKey, normalizeUrl, parseAndDedupeUrls } from "@/lib/url-utils";
-import type { AnalyzedRow } from "@/lib/types";
+import type { AnalyzedRow, BatchJob } from "@/lib/types";
 
 function makeRow(overrides: Partial<AnalyzedRow> = {}): AnalyzedRow {
   return {
@@ -36,6 +36,17 @@ function makeRow(overrides: Partial<AnalyzedRow> = {}): AnalyzedRow {
     ...overrides,
   };
 }
+
+it("streaming CSV helpers match the full CSV format", () => {
+  const rows = [makeRow(), makeRow({ id: "r2", score: 95, address: "21 Market St" })];
+  for (const options of [{}, { includeRank: true, includeAddress: true }]) {
+    const streamed = [
+      csvHeader(options),
+      ...sortRowsByScore(rows).map((row, index) => csvResultLine(row, index + 1, options)),
+    ].join("\r\n");
+    assert.equal(streamed, buildCsv(rows, options));
+  }
+});
 
 describe("url-utils deduplication", () => {
   it("normalizes missing protocol and trailing root slash", () => {
@@ -174,5 +185,35 @@ describe("row helpers for pause/resume and blocked filter", () => {
       "https://b.com",
       "https://d.com",
     ]);
+  });
+
+  it("retries failed rows without dropping URLs still pending in a paused job", () => {
+    const urls = ["https://a.com", "https://b.com", "https://c.com", "https://d.com"];
+    const batch: BatchJob = {
+      id: "job-1", name: "test", createdAt: "2026-12-30T00:00:00Z", updatedAt: "2026-12-30T00:00:00Z",
+      totalUrls: 4, duplicatesRemoved: 0, processedCount: 2, status: "paused", provider: "heuristic", urls,
+      results: [makeRow({ website: urls[0] }), makeRow({ website: urls[1], status: "error", siteState: "dead" })],
+    };
+    const retry = prepareLegacyRetry(batch);
+    assert.deepEqual(retry.urls, urls);
+    assert.equal(retry.processedCount, 1);
+    assert.deepEqual(getRemainingUrls(retry.urls, retry.results), urls.slice(1));
+  });
+
+  it("recognizes old request-level placeholders so Resume can reprocess those URLs", () => {
+    const placeholders = [makeRow({ website: "https://a.com", type: "Error", notes: "Batch error: Invalid quota cookie." })];
+    assert.equal(isLegacyBatchTransportError(placeholders[0]), true);
+    assert.deepEqual(getRemainingUrls(["https://a.com", "https://b.com"], placeholders.filter((row) => !isLegacyBatchTransportError(row))), ["https://a.com", "https://b.com"]);
+  });
+
+  it("turns a browser-interrupted running job into a resumable paused job", () => {
+    const batch: BatchJob = {
+      id: "job-1", name: "test", createdAt: "2026-12-30T00:00:00Z", updatedAt: "2026-12-30T00:00:00Z",
+      totalUrls: 2, duplicatesRemoved: 0, processedCount: 1, status: "running", provider: "heuristic",
+      urls: ["https://a.com", "https://b.com"], results: [makeRow({ website: "https://a.com" })],
+    };
+    const restored = markInterruptedLegacyJobs([batch])[0];
+    assert.equal(restored.status, "paused");
+    assert.deepEqual(getRemainingUrls(restored.urls, restored.results), ["https://b.com"]);
   });
 });

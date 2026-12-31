@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { privateRouteGuard } from "@/lib/private-route";
 import {
   buildCookieOptions,
   checkSlidingWindowRateLimit,
@@ -18,6 +19,8 @@ const UnlockSchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  const denied = await privateRouteGuard(req);
+  if (denied) return denied;
   if (!isValidOrigin(req)) {
     return NextResponse.json({ ok: false, error: "Forbidden origin" }, { status: 403 });
   }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Check,
   ChevronRight,
@@ -11,22 +11,21 @@ import {
   Search,
   Trash2,
 } from "lucide-react";
-import { isFailedOrBlockedRow } from "@/lib/row-helpers";
+import { classificationDecision, isFailedOrBlockedRow } from "@/lib/row-helpers";
 import type { BatchJob } from "@/lib/types";
 
 interface ScreeningOverviewProps {
   batches: BatchJob[];
+  serverManaged?: boolean;
+  submissionUsage?: { daily: number; monthly: number } | null;
   onOpenBatch: (batchId: string) => void;
-  onOpenDirectory: (filter?: "all" | "organizers" | "hybrid" | "agencies" | "dead" | "blocked") => void;
+  onOpenDirectory: (filter?: "all" | "organizers" | "hybrid" | "agencies" | "not_organiser" | "insufficient" | "dead" | "blocked") => void;
   onDeleteBatch: (batchId: string) => void;
   onDeleteBatches: (batchIds: string[]) => void;
   onExportBatches: (batchIds: string[]) => void;
   onClearAllData: () => void;
   onNewJob: () => void;
 }
-
-const DAILY_LIMIT = 2000;
-const MONTHLY_LIMIT = 20000;
 
 function formatShortDate(iso: string): string {
   try {
@@ -41,6 +40,8 @@ function formatShortDate(iso: string): string {
 
 export function ScreeningOverview({
   batches,
+  serverManaged = false,
+  submissionUsage = null,
   onOpenBatch,
   onOpenDirectory,
   onDeleteBatch,
@@ -53,11 +54,20 @@ export function ScreeningOverview({
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
+  useEffect(() => {
+    const available = new Set(batches.map((batch) => batch.id));
+    setSelectedIds((previous) => {
+      if ([...previous].every((id) => available.has(id))) return previous;
+      return new Set([...previous].filter((id) => available.has(id)));
+    });
+  }, [batches]);
+
   const totals = useMemo(() => {
     let confirmed = 0;
     let needsReview = 0;
     let notOrganiser = 0;
     let failed = 0;
+    let insufficient = 0;
     let dailyUsed = 0;
     let monthlyUsed = 0;
     let upcomingEvents = 0;
@@ -69,42 +79,52 @@ export function ScreeningOverview({
     for (const b of batches) {
       const bDate = (b.createdAt || "").slice(0, 10);
       const bMonth = (b.createdAt || "").slice(0, 7);
-      if (bDate === todayKey) dailyUsed += b.processedCount;
-      if (bMonth === monthKey) monthlyUsed += b.processedCount;
+      if (bDate === todayKey) dailyUsed += b.remote ? b.totalUrls : b.processedCount;
+      if (bMonth === monthKey) monthlyUsed += b.remote ? b.totalUrls : b.processedCount;
+
+      if (b.remote) {
+        confirmed += b.organizerCount || 0;
+        needsReview += b.hybridCount || 0;
+        failed += b.failedResultCount || 0;
+        notOrganiser += (b.agencyCount || 0) + (b.lowScoreCount || 0);
+        insufficient += b.insufficientCount ?? b.classificationSummary?.insufficient ?? 0;
+        upcomingEvents += b.upcomingEventsCount || 0;
+        continue;
+      }
 
       for (const r of b.results) {
-        if (r.score >= 70) confirmed++;
-        else if (r.score >= 50) needsReview++;
-        else if (isFailedOrBlockedRow(r) || r.siteState === "dead") {
-          failed++;
-        } else {
-          notOrganiser++;
-        }
+        const decision = classificationDecision(r);
+        if (decision === "CONFIRMED_ORGANISER") confirmed++;
+        else if (decision === "NEEDS_REVIEW") needsReview++;
+        else if (decision === "NOT_ORGANISER") notOrganiser++;
+        else if (decision === "INSUFFICIENT_EVIDENCE") insufficient++;
+        else if (isFailedOrBlockedRow(r) || r.status === "dead") failed++;
         if (r.upcomingEvents && r.upcomingEvents.length > 0) {
           upcomingEvents += r.upcomingEvents.length;
         }
       }
     }
 
-    const total = confirmed + needsReview + notOrganiser + failed;
+    const total = confirmed + needsReview + notOrganiser + failed + insufficient;
     return {
       total,
       confirmed,
       needsReview,
       notOrganiser,
       failed,
-      dailyUsed,
-      monthlyUsed,
-      remainingToday: Math.max(0, DAILY_LIMIT - dailyUsed),
+      insufficient,
+      dailyUsed: serverManaged && submissionUsage ? submissionUsage.daily : dailyUsed,
+      monthlyUsed: serverManaged && submissionUsage ? submissionUsage.monthly : monthlyUsed,
       upcomingEvents,
     };
-  }, [batches]);
+  }, [batches, serverManaged, submissionUsage]);
 
   const radius = 56;
   const circumference = 2 * Math.PI * radius;
   const safeTotal = Math.max(totals.total, 1);
   const segs = [
     { key: "confirmed", value: totals.confirmed, color: "#34d399" },
+    { key: "insufficient", value: totals.insufficient, color: "#94a3b8" },
     { key: "review", value: totals.needsReview, color: "#f59e0b" },
     { key: "failed", value: totals.failed, color: "#f87171" },
     { key: "not", value: totals.notOrganiser, color: "#64748b" },
@@ -162,7 +182,6 @@ export function ScreeningOverview({
   function handleBulkDelete() {
     if (selectedList.length === 0) return;
     onDeleteBatches(selectedList);
-    setSelectedIds(new Set());
   }
 
   function handleBulkExport() {
@@ -257,7 +276,7 @@ export function ScreeningOverview({
 
                 <button
                   type="button"
-                  onClick={() => onOpenDirectory("agencies")}
+                  onClick={() => onOpenDirectory("not_organiser")}
                   className="btn-tactile group text-left"
                 >
                   <div className="flex items-center gap-2 text-xs text-ink-muted">
@@ -282,6 +301,13 @@ export function ScreeningOverview({
                     {totals.failed.toLocaleString()}
                   </div>
                 </button>
+                <button type="button" onClick={() => onOpenDirectory("insufficient")} className="btn-tactile group text-left">
+                  <div className="flex items-center gap-2 text-xs text-ink-muted">
+                    <span className="h-2 w-2 rounded-full bg-slate-400" />
+                    Insufficient evidence
+                  </div>
+                  <div className="mt-1 text-2xl font-bold text-ink tabular-nums">{totals.insufficient.toLocaleString()}</div>
+                </button>
               </div>
             </div>
           </div>
@@ -290,62 +316,29 @@ export function ScreeningOverview({
         <section className="wb-card animate-float-in stagger-2 flex flex-col justify-between rounded-2xl p-6 lg:col-span-4">
           <div>
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-ink">Processing capacity</h2>
+              <h2 className="text-sm font-semibold text-ink">Workspace activity</h2>
               <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
                 <span className="wb-pulse-dot h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-                Available
+                Active
               </span>
             </div>
 
-            <div className="mt-4">
-              <div className="text-3xl font-bold tracking-tight text-ink tabular-nums">
-                {totals.remainingToday.toLocaleString()}
+            <div className="mt-6 flex items-end gap-2">
+              <div className="text-4xl font-semibold tracking-tight text-ink tabular-nums">
+                {totals.dailyUsed.toLocaleString()}
               </div>
-              <div className="text-xs text-ink-dim">attempts remaining today</div>
+              <div className="pb-1 text-xs text-ink-muted">{serverManaged ? "URLs submitted today" : "URLs processed today"}</div>
             </div>
 
-            <div className="mt-5 space-y-3.5 text-xs">
-              <div>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <span className="text-ink-muted">Daily attempts</span>
-                  <span className="font-mono text-ink-dim tabular-nums">
-                    <strong className="text-ink">{totals.dailyUsed.toLocaleString()}</strong> /{" "}
-                    {DAILY_LIMIT.toLocaleString()}
-                  </span>
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
-                  <div
-                    className="h-full w-full origin-left rounded-full bg-accent-strong transition-transform duration-300 ease-out"
-                    style={{
-                      transform: `scaleX(${Math.min(1, totals.dailyUsed / DAILY_LIMIT)})`,
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <span className="text-ink-muted">Monthly attempts</span>
-                  <span className="font-mono text-ink-dim tabular-nums">
-                    <strong className="text-ink">{totals.monthlyUsed.toLocaleString()}</strong> /{" "}
-                    {MONTHLY_LIMIT.toLocaleString()}
-                  </span>
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
-                  <div
-                    className="h-full w-full origin-left rounded-full bg-accent-strong transition-transform duration-300 ease-out"
-                    style={{
-                      transform: `scaleX(${Math.min(1, totals.monthlyUsed / MONTHLY_LIMIT)})`,
-                    }}
-                  />
-                </div>
-              </div>
+            <div className="mt-5 flex items-center justify-between border-t border-border-subtle pt-4 text-xs">
+              <span className="text-ink-muted">{serverManaged ? "Submitted this month" : "Processed this month"}</span>
+              <strong className="font-mono font-semibold text-ink tabular-nums">{totals.monthlyUsed.toLocaleString()}</strong>
             </div>
           </div>
 
           <div className="mt-4 flex items-center gap-1.5 text-[11px] text-ink-dim">
             <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Free-tier quota resets daily at 00:00 UTC.</span>
+            <span>{serverManaged ? "No submission cap. Counts follow UTC calendar periods; worker pacing still applies." : "Worker request pacing still applies."}</span>
           </div>
         </section>
       </div>
@@ -360,7 +353,7 @@ export function ScreeningOverview({
             </p>
           </div>
           <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-dim">
-            Page 1 of 1
+            {batches.length.toLocaleString()} {batches.length === 1 ? "job" : "jobs"}
           </span>
         </div>
 
@@ -429,10 +422,7 @@ export function ScreeningOverview({
             {batches.length > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  onClearAllData();
-                  setSelectedIds(new Set());
-                }}
+                onClick={onClearAllData}
                 className="btn-tactile inline-flex items-center gap-1 rounded-lg border border-rose-500/25 bg-rose-500/5 px-2.5 py-1.5 text-[11px] font-medium text-rose-300 hover:bg-rose-500/15"
               >
                 <Trash2 className="h-3 w-3" />
@@ -486,7 +476,7 @@ export function ScreeningOverview({
                   const pct = Math.round(
                     (b.processedCount / Math.max(b.totalUrls, 1)) * 100
                   );
-                  const confirmedCount = b.results.filter((r) => r.score >= 70).length;
+                  const confirmedCount = b.remote ? b.organizerCount || 0 : b.results.filter((r) => classificationDecision(r) === "CONFIRMED_ORGANISER").length;
                   const failCount = b.results.filter((r) => isFailedOrBlockedRow(r)).length;
                   const checked = selectedIds.has(b.id);
 
@@ -577,11 +567,6 @@ export function ScreeningOverview({
                             onClick={(e) => {
                               e.stopPropagation();
                               onDeleteBatch(b.id);
-                              setSelectedIds((prev) => {
-                                const next = new Set(prev);
-                                next.delete(b.id);
-                                return next;
-                              });
                             }}
                             className="rounded-md p-1.5 text-ink-dim opacity-0 transition-opacity hover:bg-rose-500/15 hover:text-rose-400 group-hover:opacity-100 focus-visible:opacity-100"
                             aria-label={`Delete ${b.name}`}

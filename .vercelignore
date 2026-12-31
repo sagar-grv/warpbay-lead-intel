@@ -3,3 +3,11 @@ skills-lock.json
 scripts/__pycache__/
 tests/
 *.log
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.pem
+**/*.secret.json
+**/*service-account*.json
+**/*credentials*.json

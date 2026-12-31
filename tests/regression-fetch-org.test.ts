@@ -15,7 +15,7 @@ import {
 } from "@/lib/scraper";
 
 describe("fetch resilience & organizer extraction generic patterns", () => {
-  it("1. retries alternate host (non-www <-> www) and alt UA on 403/503/timeout", async () => {
+  it("1. stops after an explicit HTTP 403 without probing alternate hosts", async () => {
     const seen: Array<{ url: string; ua?: string }> = [];
     const res = await fetchWithVariantFallback("https://sample-host.example", 5000, {
       lookupDns: async () => [{ address: "93.184.216.34" }],
@@ -30,10 +30,8 @@ describe("fetch resilience & organizer extraction generic patterns", () => {
         return { status: 503, finalUrl: url, html: "" };
       },
     });
-    assert.equal(res.fetched?.status, 200);
-    assert.equal(res.fetched?.finalUrl, "https://www.sample-host.example");
-    assert.ok(seen.length >= 2);
-    assert.ok(seen[1].ua, "Expected alternate generic browser UA on retry");
+    assert.equal(res.fetched?.status, 403);
+    assert.deepEqual(seen.map(({ url }) => url), ["https://sample-host.example"]);
   });
 
   it("2. distinguishes socket error from DNS dead in type and notes", async () => {

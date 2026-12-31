@@ -1,10 +1,12 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import { ProspectQueryProvider } from "@/components/ProspectQueryProvider";
 
 export const metadata: Metadata = {
-  title: "WarpBay — Lead Intelligence",
+  title: "WarpBay Prospect — Lead Intelligence",
   description:
-    "Screen company websites, identify real B2B conference & exhibition organizers, match email domains, and export clean qualified leads.",
+    "A private workspace to screen company websites, verify B2B event organizers, and manage qualified leads.",
+  icons: { icon: "/warpbay-icon.svg" },
 };
 
 export const viewport: Viewport = {
@@ -28,7 +30,7 @@ export default function RootLayout({
         >
           Skip to main content
         </a>
-        {children}
+        <ProspectQueryProvider>{children}</ProspectQueryProvider>
       </body>
     </html>
   );

@@ -12,6 +12,7 @@ import {
   Save,
   X,
 } from "lucide-react";
+import { businessScore } from "@/lib/row-helpers";
 import { AnalyzedRow, LeadStatus } from "@/lib/types";
 
 interface RowDetailDrawerProps {
@@ -58,6 +59,8 @@ export function RowDetailDrawer({ row, rank, onClose, onUpdateRow }: RowDetailDr
 
   if (!row) return null;
 
+  const decision = row.classification;
+  const acceptedScore = businessScore(row);
   const scoreTone =
     row.score >= 70
       ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
@@ -101,7 +104,7 @@ export function RowDetailDrawer({ row, rank, onClose, onUpdateRow }: RowDetailDr
                 </span>
               )}
               <span className={`rounded-full border px-2 py-0.5 font-mono text-xs font-semibold tabular-nums ${scoreTone}`}>
-                Score {row.score}
+                {acceptedScore === null ? "Unscored" : "Score " + acceptedScore}
               </span>
               <span className="rounded bg-surface-elevated px-2 py-0.5 text-[11px] text-ink-muted">
                 {row.providerUsed}
@@ -158,7 +161,39 @@ export function RowDetailDrawer({ row, rank, onClose, onUpdateRow }: RowDetailDr
             </div>
           )}
 
-          {/* Core Editable Fields */}
+          {decision && (
+            <details open className="rounded-lg border border-border-subtle bg-canvas/50 p-3 text-xs">
+              <summary className="cursor-pointer font-semibold text-ink">Classification decision</summary>
+              <div className="mt-3 space-y-2 text-ink-muted">
+                <p className="font-medium text-ink">{decision.acceptedDecision.toLowerCase().replaceAll("_", " ")}</p>
+                <p>{decision.explanation}</p>
+                <p>Business activity · {decision.businessType}</p>
+                {row.organizerName && <p>Organiser · {row.organizerName}</p>}
+                <p>Event ownership · {decision.ownership === null ? "unknown" : decision.ownership ? "yes" : "no"}</p>
+                <p>Freshness · {decision.freshness.replaceAll("_", " ")}</p>
+                <p>Contact completeness · {decision.contactCompleteness}</p>
+                <p>Evidence · {decision.validation.replaceAll("_", " ")}{decision.incompleteCoverage ? " · partial site coverage" : ""}</p>
+                <p>Classification source · {decision.model || "Website access"}{decision.model ? " · " + decision.mode : ""}</p>
+                {acceptedScore === null && decision.proposedScore !== null && <p>Unaccepted proposed score · {decision.proposedScore}</p>}
+                {decision.ownedEvents.map((event, index) => (
+                  <div key={event.sourceId + index} className="rounded border border-border-subtle p-2">
+                    <p className="text-ink">{event.name || "Unnamed event"} · {event.eventType} · {event.role}</p>
+                    {(event.date || event.venue) && <p>{[event.date, event.venue].filter(Boolean).join(" · ")}</p>}
+                    <a href={event.sourceUrl} target="_blank" rel="noreferrer" className="break-all text-accent hover:underline">{event.sourceUrl}</a>
+                    <blockquote>{event.evidenceQuote}</blockquote>
+                  </div>
+                ))}
+                {decision.evidence.map((citation, index) => (
+                  <div key={citation.sourceId + index}>
+                    <a href={citation.sourceUrl} target="_blank" rel="noreferrer" className="break-all text-accent hover:underline">{citation.sourceUrl}</a>
+                    <blockquote>{citation.evidenceQuote}</blockquote>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+
+          {!decision && (
           <div className="space-y-3 rounded-lg border border-border-subtle bg-canvas/50 p-3.5 text-xs">
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -217,7 +252,9 @@ export function RowDetailDrawer({ row, rank, onClose, onUpdateRow }: RowDetailDr
             )}
           </div>
 
-          {row.evidenceQuote && (
+          )}
+
+          {!decision && row.evidenceQuote && (
             <div
               className={`rounded-xl border p-3 text-xs ${
                 row.quoteVerified
@@ -239,7 +276,7 @@ export function RowDetailDrawer({ row, rank, onClose, onUpdateRow }: RowDetailDr
             </div>
           )}
 
-          {row.upcomingEvents && row.upcomingEvents.length > 0 && (
+          {!decision && row.upcomingEvents && row.upcomingEvents.length > 0 && (
             <div>
               <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-ink-dim">
                 Upcoming Events (JSON-LD)

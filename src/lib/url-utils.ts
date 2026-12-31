@@ -1,3 +1,5 @@
+import { FREE_EMAIL_DOMAINS } from "./keywords";
+
 /**
  * Normalizes raw user input URLs and removes duplicates cleanly.
  */
@@ -82,12 +84,12 @@ export function getDeduplicationKey(url: string): string {
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
-    const path = parsed.pathname.replace(/\/+$/, "").toLowerCase();
+    const path = parsed.pathname.replace(/\/+$/, "");
     const keptParams: string[] = [];
     parsed.searchParams.forEach((value, key) => {
       const k = key.toLowerCase();
       if (k.startsWith("utm_") || TRACKING_PARAMS.has(k)) return;
-      keptParams.push(`${k}=${value}`);
+      keptParams.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
     });
     keptParams.sort();
     return keptParams.length > 0 ? `${host}${path}?${keptParams.join("&")}` : `${host}${path}`;
@@ -99,37 +101,89 @@ export function getDeduplicationKey(url: string): string {
 /**
  * Parses pasted text or CSV content into deduplicated normalized URLs.
  */
+export interface ScreeningSource { row: number; original: string; url: string }
+
 export function parseAndDedupeUrls(input: string): {
   urls: string[];
   duplicatesRemoved: number;
   invalidCount: number;
+  unsupportedEmailCount: number;
+  sources: Array<{ row: number; original: string; url: string }>;
 } {
-  const tokens = input
-    .split(/[\r\n,;\t]+/)
-    .map((t) => t.trim())
-    .filter(Boolean);
+  const rows = readDelimitedRows(input.replace(/^\uFEFF/, ""));
+  const header = (rows[0] || []).map((field) => field.trim().toLowerCase().replace(/[ _-]+/g, ""));
+  const urlFields = header.flatMap((field, i) =>
+    /^(website|websiteurl|url|domain|companydomain|companywebsite|link)$/.test(field) ? [i] : []);
+  const emailFields = header.flatMap((field, i) =>
+    /^(email|emailaddress|workemail|businessemail)$/.test(field) ? [i] : []);
+  const hasHeader = urlFields.length + emailFields.length > 0;
 
   const seen = new Set<string>();
   const urls: string[] = [];
+  const sources: Array<{ row: number; original: string; url: string }> = [];
   let duplicatesRemoved = 0;
   let invalidCount = 0;
+  let unsupportedEmailCount = 0;
+  rows.forEach((fields, index) => {
+    if (hasHeader && index === 0) return;
+    const explicit = urlFields.map((i) => fields[i]?.trim()).filter(Boolean);
+    const emails = emailFields.map((i) => fields[i]?.trim()).filter(Boolean);
+    const tokens = hasHeader ? (explicit.length ? explicit : emails) : fields.map((f) => f.trim()).filter(Boolean);
+    for (const token of tokens) {
+      const email = token.match(/^[^\s/@]+@([^\s/@]+)$/);
+      if (email && FREE_EMAIL_DOMAINS.has(email[1].toLowerCase().replace(/\.$/, ""))) {
+        unsupportedEmailCount++;
+        continue;
+      }
+      const normalized = normalizeUrl(email ? email[1] : token);
+      if (!normalized) {
+        invalidCount++;
+        continue;
+      }
+      const key = getDeduplicationKey(normalized);
+      sources.push({ row: index + 1, original: token, url: normalized });
+      if (explicit.length === 1) {
+        for (const original of emails) sources.push({ row: index + 1, original, url: normalized });
+      }
+      if (seen.has(key)) {
+        duplicatesRemoved++;
+        continue;
+      }
+      seen.add(key);
+      urls.push(normalized);
+    }
+  });
 
-  for (const token of tokens) {
-    const normalized = normalizeUrl(token);
-    if (!normalized) {
-      invalidCount++;
-      continue;
+  return { urls, duplicatesRemoved, invalidCount, unsupportedEmailCount, sources };
+}
+
+function readDelimitedRows(input: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  for (let i = 0; i < input.length; i++) {
+    const char = input[i];
+    if (char === '"' && quoted && input[i + 1] === '"') {
+      field += '"';
+      i++;
+    } else if (char === '"' && (quoted || !field.trim())) {
+      quoted = !quoted;
+    } else if (!quoted && /[,;\t\r\n]/.test(char)) {
+      row.push(field);
+      field = "";
+      if (char === "\r" || char === "\n") {
+        rows.push(row);
+        row = [];
+        if (char === "\r" && input[i + 1] === "\n") i++;
+      }
+    } else {
+      field += char;
     }
-    const key = getDeduplicationKey(normalized);
-    if (seen.has(key)) {
-      duplicatesRemoved++;
-      continue;
-    }
-    seen.add(key);
-    urls.push(normalized);
   }
-
-  return { urls, duplicatesRemoved, invalidCount };
+  row.push(field);
+  rows.push(row);
+  return rows;
 }
 
 export function safeHostname(url: string): string {

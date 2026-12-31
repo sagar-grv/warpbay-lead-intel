@@ -1,5 +1,16 @@
 # WarpBay — Lead Intelligence
 
+## WarpBay Prospect local development
+
+With Node 24, configure the existing PostgreSQL URL and backend service secret in root .env. Configure the Gemini backend key, the intended model and GEMINI_RPM (default 15). Keep any registration or job encryption secrets already in use.
+
+- Run npm install if dependencies are missing.
+- Run npm run db:setup once on an intended fresh development database, or when an upgrade requires pending migrations.
+- Run npm run dev for Next on port 3000 and the backend on port 8080. Press Ctrl+C in that terminal to stop both. The launcher reports occupied ports without stopping existing services.
+- Run npm run doctor for read-only checks. Run npm run gemini:test only to authorize a minimal live Gemini request through the running backend.
+- npm run frontend:dev and npm run backend:start remain available for separate terminals.
+
+
 > **B2B event organizer screening, enrichment, and ranking platform** built on a **\$0 stack** (`Next.js 15.5 App Router` · `React 19` · `TypeScript` · `Tailwind CSS` · `IndexedDB` · multi-provider free LLM router · `Vercel Hobby`).
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-warpbay--lead--intel.vercel.app-8b5cf6?style=for-the-badge&logo=vercel)](https://warpbay-lead-intel.vercel.app)
@@ -125,7 +136,7 @@ Open [http://localhost:3000](http://localhost:3000). Works out-of-the-box in **H
 Uses Node's built-in test runner with **zero extra test dependencies** (Node 22.15+ / 26+):
 
 ```bash
-npm test            # 98/98 unit, security & regression tests (14 suites)
+npm test            # Unit, security and regression tests; set TEST_DATABASE_URL for isolated PostgreSQL coverage
 npx tsc --noEmit    # Strict TypeScript check
 npm run build       # Production Next.js build
 ```

@@ -1,5 +1,7 @@
 "use client";
 
+import { businessScore } from "@/lib/row-helpers";
+
 import { useMemo, useState } from "react";
 import { Building2, ChevronDown, ChevronRight, ExternalLink, Mail } from "lucide-react";
 import { AnalyzedRow } from "@/lib/types";
@@ -25,6 +27,7 @@ export function ParentOrganizerView({ items, onSelectRow }: ParentOrganizerViewP
   const groups = useMemo<OrganizerGroup[]>(() => {
     const map = new Map<string, OrganizerGroup>();
     items.forEach(({ row, rank }) => {
+      if (businessScore(row) === null) return;
       const label = (row.organizerName || row.companyOrEventName || "Unknown").trim();
       const key =
         label

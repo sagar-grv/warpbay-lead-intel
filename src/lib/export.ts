@@ -1,3 +1,4 @@
+import { businessScore } from "./row-helpers";
 import type { AnalyzedRow } from "./types";
 
 const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
@@ -57,7 +58,7 @@ function buildExportMatrix(
     r.companyOrEventName,
     r.type,
     r.eventType,
-    r.score,
+    businessScore(r) ?? "",
     r.organizerName,
     r.emails.join(", "),
     formatPhonesForSheet(r.phones),
@@ -69,6 +70,22 @@ function buildExportMatrix(
   ]);
 
   return { headers, dataRows };
+}
+
+export function csvHeader(options: { includeRank?: boolean; includeAddress?: boolean } = {}): string {
+  return [
+    ...(options.includeRank ? ["Rank"] : []), "Website", "Company/Event Name", "Type", "Event Type", "Score",
+    "Organizer Name", "Emails", "Phones", ...(options.includeAddress ? ["Address"] : []),
+    "City", "State", "Country", "Notes",
+  ].map(escapeCsvCell).join(",");
+}
+
+export function csvResultLine(row: AnalyzedRow, rank: number, options: { includeRank?: boolean; includeAddress?: boolean } = {}): string {
+  return [
+    ...(options.includeRank ? [rank] : []), row.website, row.companyOrEventName, row.type, row.eventType, businessScore(row) ?? "",
+    row.organizerName, row.emails.join(", "), formatPhonesForSheet(row.phones),
+    ...(options.includeAddress ? [row.address] : []), row.city, row.state, row.country, row.notes,
+  ].map(escapeCsvCell).join(",");
 }
 
 /**

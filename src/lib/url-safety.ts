@@ -30,7 +30,13 @@ export function isPrivateOrReservedIp(rawIp: string): boolean {
 
   // Handle IPv4-mapped IPv6 addresses like ::ffff:127.0.0.1
   if (ip.startsWith("::ffff:")) {
-    return isPrivateOrReservedIp(ip.slice(7));
+    const mapped = ip.slice(7);
+    if (mapped.includes(".")) return isPrivateOrReservedIp(mapped);
+    const hex = mapped.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (!hex) return true;
+    const high = parseInt(hex[1], 16);
+    const low = parseInt(hex[2], 16);
+    return isPrivateOrReservedIp(`${high >>> 8}.${high & 255}.${low >>> 8}.${low & 255}`);
   }
 
   // IPv6 loopback, unspecified, ULA (fc00::/7), link-local (fe80::/10)
@@ -73,6 +79,7 @@ export function isBlockedHostname(hostname: string): boolean {
 }
 
 import { promises as dns } from "node:dns";
+import { isIP } from "node:net";
 
 const ALLOWED_SHEETS_HOSTS = new Set([
   "script.google.com",
@@ -94,6 +101,14 @@ export async function assertSafePublicUrl(
   lookupFn: (host: string) => Promise<Array<{ address: string }>> = (h) =>
     dns.lookup(h, { all: true })
 ): Promise<URL> {
+  return (await resolveSafePublicUrl(rawUrl, lookupFn)).url;
+}
+
+export async function resolveSafePublicUrl(
+  rawUrl: string,
+  lookupFn: (host: string) => Promise<Array<{ address: string }>> = (h) =>
+    dns.lookup(h, { all: true })
+): Promise<{ url: URL; address: string; family: 4 | 6 }> {
   const parsed = new URL(rawUrl);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("Blocked non-HTTP scheme");
@@ -109,5 +124,8 @@ export async function assertSafePublicUrl(
   if (records.some((r) => isPrivateOrReservedIp(r.address))) {
     throw new Error("Blocked private or reserved IP");
   }
-  return parsed;
+  const address = records[0].address;
+  const family = isIP(address);
+  if (family !== 4 && family !== 6) throw new Error("Invalid DNS address");
+  return { url: parsed, address, family };
 }

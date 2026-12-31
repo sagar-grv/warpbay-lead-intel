@@ -1,6 +1,8 @@
+import { relayGemini } from "@/lib/gemini-relay";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { redactSecrets } from "@/lib/logger";
+import { privateRouteGuard } from "@/lib/private-route";
 import { checkSlidingWindowRateLimit, getClientIp, isValidOrigin } from "@/lib/security";
 
 export const runtime = "nodejs";
@@ -13,6 +15,8 @@ const TestSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
+    const denied = await privateRouteGuard(req);
+    if (denied) return denied;
     if (!isValidOrigin(req)) {
       return NextResponse.json({ ok: false, error: "Forbidden origin" }, { status: 403 });
     }
@@ -34,28 +38,10 @@ export async function POST(req: NextRequest) {
 
     if (provider === "gemini") {
       const m = model?.trim() || "gemini-flash-lite-latest";
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`,
-        {
-          method: "POST",
-          signal: AbortSignal.timeout(12000),
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": apiKey.trim(),
-          },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: 'Respond with JSON: {"ok": true}' }] }],
-            generationConfig: { responseMimeType: "application/json", maxOutputTokens: 30 },
-          }),
-        }
-      );
-      if (!res.ok) {
-        const t = await res.text().catch(() => "");
-        return NextResponse.json(
-          { ok: false, error: `Gemini HTTP ${res.status}: ${redactSecrets(t).slice(0, 140)}` },
-          { status: 400 }
-        );
-      }
+      await relayGemini(apiKey.trim(), m, {
+        contents: [{ parts: [{ text: 'Respond with JSON: {"ok": true}' }] }],
+        generationConfig: { responseMimeType: "application/json", maxOutputTokens: 30 },
+      }, 12000);
       return NextResponse.json({ ok: true, provider: "gemini", model: m });
     }
 

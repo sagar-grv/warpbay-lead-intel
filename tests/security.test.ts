@@ -7,7 +7,6 @@ import {
   canUseServerLlmKeys,
   checkSlidingWindowRateLimit,
   clearRateLimits,
-  evaluateSignedQuota,
   isReviewerTokenValid,
   isValidOrigin,
   signToken,
@@ -89,25 +88,8 @@ describe("HMAC tokens & reviewer passcode", () => {
   });
 });
 
-describe("signed quota cookie & IP rate limiter", () => {
+describe("IP rate limiter", () => {
   beforeEach(() => clearRateLimits());
-
-  it("tracks signed daily quota, blocks overflow, and rejects tampered cookies", () => {
-    const secret = "quota-test-secret-123456";
-    const now = new Date("2026-12-29T12:00:00Z");
-
-    const q1 = evaluateSignedQuota(undefined, 6, { now, dailyLimit: 10, monthlyLimit: 50, secret });
-    assert.equal(q1.ok, true);
-    assert.equal(q1.dailyUsed, 6);
-
-    const q2 = evaluateSignedQuota(q1.nextToken!, 6, { now, dailyLimit: 10, monthlyLimit: 50, secret });
-    assert.equal(q2.ok, false);
-    assert.equal(q2.tampered, false);
-
-    const qTampered = evaluateSignedQuota(`${q1.nextToken}x`, 1, { now, dailyLimit: 10, monthlyLimit: 50, secret });
-    assert.equal(qTampered.ok, false);
-    assert.equal(qTampered.tampered, true);
-  });
 
   it("enforces sliding-window per-IP burst rate limits and recovers after window", () => {
     const t0 = 1_000_000;
